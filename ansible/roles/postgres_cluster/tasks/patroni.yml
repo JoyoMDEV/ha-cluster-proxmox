@@ -1,0 +1,138 @@
+---
+- name: Install PostgreSQL and dependencies
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- apk add postgresql16 python3 py3-pip py3-psycopg2
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Install build dependencies for Patroni
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- apk add gcc python3-dev musl-dev linux-headers
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Install Patroni via pip
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- pip3 install patroni[etcd] --break-system-packages
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Create Patroni directories
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- mkdir -p /etc/patroni /var/lib/postgresql/data /run/postgresql
+    pct exec {{ item.vmid }} -- chown -R postgres:postgres /var/lib/postgresql /run/postgresql /etc/patroni
+    pct exec {{ item.vmid }} -- touch /var/log/patroni.log
+    pct exec {{ item.vmid }} -- chown postgres:postgres /var/log/patroni.log
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Clean up any failed data directories
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- rm -rf /var/lib/postgresql/data.failed /var/lib/postgresql/data/*
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+  failed_when: false
+
+- name: Template post_bootstrap script locally
+  ansible.builtin.template:
+    src: post_bootstrap.sh.j2
+    dest: "/tmp/post_bootstrap_{{ item.vmid }}.sh"
+    mode: '0755'
+  delegate_to: localhost
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Copy post_bootstrap script to Proxmox hosts
+  ansible.builtin.copy:
+    src: "/tmp/post_bootstrap_{{ item.vmid }}.sh"
+    dest: "/tmp/post_bootstrap_{{ item.vmid }}.sh"
+    mode: '0755'
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Push post_bootstrap script into containers
+  ansible.builtin.shell: |
+    pct push {{ item.vmid }} /tmp/post_bootstrap_{{ item.vmid }}.sh /etc/patroni/post_bootstrap.sh
+    pct exec {{ item.vmid }} -- chmod +x /etc/patroni/post_bootstrap.sh
+    pct exec {{ item.vmid }} -- chown postgres:postgres /etc/patroni/post_bootstrap.sh
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Template Patroni config locally
+  ansible.builtin.template:
+    src: patroni.yml.j2
+    dest: "/tmp/patroni_{{ item.vmid }}.yml"
+  delegate_to: localhost
+  vars:
+    node_name: "{{ item.hostname }}"
+    node_ip: "{{ item.ip }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Copy Patroni config to Proxmox hosts
+  ansible.builtin.copy:
+    src: "/tmp/patroni_{{ item.vmid }}.yml"
+    dest: "/tmp/patroni_{{ item.vmid }}.yml"
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Push Patroni config into containers
+  ansible.builtin.shell: |
+    pct push {{ item.vmid }} /tmp/patroni_{{ item.vmid }}.yml /etc/patroni/patroni.yml
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Template Patroni init script locally
+  ansible.builtin.template:
+    src: patroni.initd.j2
+    dest: "/tmp/patroni_initd_{{ item.vmid }}"
+  delegate_to: localhost
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Copy init script to Proxmox hosts
+  ansible.builtin.copy:
+    src: "/tmp/patroni_initd_{{ item.vmid }}"
+    dest: "/tmp/patroni_initd_{{ item.vmid }}"
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Push init script into containers
+  ansible.builtin.shell: |
+    pct push {{ item.vmid }} /tmp/patroni_initd_{{ item.vmid }} /etc/init.d/patroni
+    pct exec {{ item.vmid }} -- chmod +x /etc/init.d/patroni
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Enable Patroni
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- rc-update add patroni default
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+  failed_when: false
+
+- name: Start Patroni on all nodes
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- rc-service patroni start
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Wait for Patroni to initialize
+  ansible.builtin.pause:
+    seconds: 15
+
+- name: Check Patroni cluster status
+  ansible.builtin.shell: |
+    pct exec {{ postgres_cluster_nodes[0].vmid }} -- patronictl -c /etc/patroni/patroni.yml list
+  delegate_to: "{{ postgres_cluster_nodes[0].node }}"
+  register: patroni_status
+  ignore_errors: true
+
+- name: Show Patroni cluster status
+  ansible.builtin.debug:
+    msg: "{{ patroni_status.stdout_lines }}"
+  when: patroni_status.stdout_lines is defined
+
+- name: Cleanup Patroni temp files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  delegate_to: localhost
+  loop: "{{ postgres_cluster_nodes | map(attribute='vmid') | map('regex_replace', '^(.*)$', '/tmp/patroni_\\1.yml') | list + postgres_cluster_nodes | map(attribute='vmid') | map('regex_replace', '^(.*)$', '/tmp/patroni_initd_\\1') | list + postgres_cluster_nodes | map(attribute='vmid') | map('regex_replace', '^(.*)$', '/tmp/post_bootstrap_\\1.sh') | list }}"

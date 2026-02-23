@@ -1,0 +1,89 @@
+{
+  "title": "Distributed Traces",
+  "uid": "tempo-traces",
+  "tags": ["tempo", "traces"],
+  "timezone": "browser",
+  "refresh": "30s",
+  "schemaVersion": 38,
+  "templating": {
+    "list": [
+      {
+        "name": "service",
+        "type": "query",
+        "datasource": {"type": "prometheus", "uid": "prometheus"},
+        "query": "label_values(traces_spanmetrics_calls_total, service_name)",
+        "multi": true,
+        "includeAll": true,
+        "refresh": 2
+      },
+      {
+        "name": "min_duration",
+        "type": "custom",
+        "query": "0ms,10ms,50ms,100ms,500ms,1s",
+        "current": {"text": "0ms", "value": "0ms"}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Request Rate by Service",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{
+        "expr": "sum by (service_name) (rate(traces_spanmetrics_calls_total{service_name=~\"$service\"}[5m]))",
+        "legendFormat": "{{service_name}}"
+      }],
+      "fieldConfig": {"defaults": {"unit": "reqps"}}
+    },
+    {
+      "id": 2,
+      "title": "Latency p95 by Service",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{
+        "expr": "histogram_quantile(0.95, sum by (service_name, le) (rate(traces_spanmetrics_latency_bucket{service_name=~\"$service\"}[5m])))",
+        "legendFormat": "{{service_name}} p95"
+      }],
+      "fieldConfig": {"defaults": {"unit": "ms"}}
+    },
+    {
+      "id": 3,
+      "title": "Error Rate by Service",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "targets": [{
+        "expr": "sum by (service_name) (rate(traces_spanmetrics_calls_total{service_name=~\"$service\", status_code=\"STATUS_CODE_ERROR\"}[5m])) / sum by (service_name) (rate(traces_spanmetrics_calls_total{service_name=~\"$service\"}[5m]))",
+        "legendFormat": "{{service_name}}"
+      }],
+      "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1, "thresholds": {"steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.05}]}}}
+    },
+    {
+      "id": 4,
+      "title": "Service Map",
+      "type": "nodeGraph",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "datasource": {"type": "tempo", "uid": "tempo"},
+      "targets": [{
+        "queryType": "serviceMap"
+      }]
+    },
+    {
+      "id": 5,
+      "title": "Recent Traces",
+      "type": "table",
+      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 16},
+      "datasource": {"type": "tempo", "uid": "tempo"},
+      "targets": [{
+        "query": "{resource.service.name=~\"$service\"} && duration > $min_duration",
+        "queryType": "traceqlSearch",
+        "limit": 50,
+        "tableType": "traces"
+      }]
+    }
+  ],
+  "time": {"from": "now-1h", "to": "now"}
+}

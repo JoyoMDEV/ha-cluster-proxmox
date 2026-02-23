@@ -1,0 +1,30 @@
+# ==============================================================================
+# Ansible Vault - Secret Variables Template
+# ==============================================================================
+# 1. Copy this file: cp vault.yml.example vault.yml
+# 2. Fill in your actual values below
+# 3. Encrypt the file: ansible-vault encrypt vault.yml
+# 4. To edit later: ansible-vault edit vault.yml
+#
+# When running playbooks use: ansible-playbook ... --ask-vault-pass
+# Or store the password in a file (not committed!): --vault-password-file .vault_pass
+
+# Proxmox API Token (create via: Datacenter > Permissions > API Tokens)
+vault_proxmox_api_token_id: "ansible"
+vault_proxmox_api_token_secret: "your-token-secret-here"
+
+# Default password used for:
+# - LXC container root accounts
+# - RabbitMQ admin & queue users
+# - PostgreSQL superuser, replication, and admin accounts
+# - Grafana admin account
+# Generate a strong password: openssl rand -base64 24
+vault_default_password: "your-secure-password-here"
+
+# RabbitMQ Erlang cookie (must be identical across all RabbitMQ nodes)
+# Generate with: openssl rand -base64 32
+vault_rabbitmq_erlang_cookie: "your-erlang-cookie-here"
+
+# Cloudflare Tunnel Token (from Cloudflare Zero Trust dashboard)
+# Zero Trust > Networks > Tunnels > your tunnel > Configure > Install connector
+vault_cloudflare_tunnel_token: "your-tunnel-token-here"

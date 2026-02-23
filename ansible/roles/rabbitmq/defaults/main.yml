@@ -1,0 +1,16 @@
+---
+rabbitmq_erlang_cookie: "{{ rabbitmq_erlang_cookie }}"
+rabbitmq_default_user: "admin"
+rabbitmq_default_pass: "{{ default_password }}"
+rabbitmq_vhost: "/"
+rabbitmq_plugins:
+  - rabbitmq_management
+
+
+rabbitmq_queue_user: "user"
+rabbitmq_queue_pass: "{{default_password}}"
+
+# Quorum Queues
+rabbitmq_quorum_queues:
+  - name: customers
+    user: "{{ rabbitmq_queue_user }}"

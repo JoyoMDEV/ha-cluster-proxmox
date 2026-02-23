@@ -1,0 +1,111 @@
+---
+# Promtail installation for Alpine LXC containers
+# This role is designed to be included from other roles or playbooks
+# It expects to run inside an LXC container via pct exec
+
+- name: Install gcompat for glibc compatibility (Alpine)
+  ansible.builtin.shell: |
+    pct exec {{ promtail_vmid }} -- apk add --no-cache gcompat libc6-compat
+  delegate_to: "{{ promtail_proxmox_node }}"
+  register: gcompat_result
+  changed_when: "'Installing' in gcompat_result.stdout"
+  failed_when: false
+
+- name: Install unzip if needed
+  ansible.builtin.shell: |
+    pct exec {{ promtail_vmid }} -- apk add --no-cache unzip
+  delegate_to: "{{ promtail_proxmox_node }}"
+  failed_when: false
+
+- name: Download and install Promtail
+  ansible.builtin.shell: |
+    pct exec {{ promtail_vmid }} -- sh -c "
+      cd /tmp
+      PROMTAIL_VERSION='{{ promtail_version }}'
+      wget -q https://github.com/grafana/loki/releases/download/v\${PROMTAIL_VERSION}/promtail-linux-amd64.zip
+      unzip -o promtail-linux-amd64.zip
+      mv promtail-linux-amd64 /usr/local/bin/promtail
+      chmod +x /usr/local/bin/promtail
+      rm -f promtail-linux-amd64.zip
+    "
+  delegate_to: "{{ promtail_proxmox_node }}"
+
+- name: Create promtail user and directories
+  ansible.builtin.shell: |
+    pct exec {{ promtail_vmid }} -- sh -c "
+      adduser -D -H -s /sbin/nologin promtail || true
+      mkdir -p /var/lib/promtail /etc/promtail
+      chown -R promtail:promtail /var/lib/promtail
+    "
+  delegate_to: "{{ promtail_proxmox_node }}"
+
+- name: Template Promtail config locally
+  ansible.builtin.template:
+    src: promtail.yml.j2
+    dest: "/tmp/promtail_{{ promtail_vmid }}.yml"
+  delegate_to: localhost
+
+- name: Copy Promtail config to Proxmox host
+  ansible.builtin.copy:
+    src: "/tmp/promtail_{{ promtail_vmid }}.yml"
+    dest: "/tmp/promtail_{{ promtail_vmid }}.yml"
+  delegate_to: "{{ promtail_proxmox_node }}"
+
+- name: Push Promtail config into container
+  ansible.builtin.shell: |
+    pct push {{ promtail_vmid }} /tmp/promtail_{{ promtail_vmid }}.yml /etc/promtail/promtail.yml
+  delegate_to: "{{ promtail_proxmox_node }}"
+
+- name: Template Promtail init script locally
+  ansible.builtin.template:
+    src: promtail.initd.j2
+    dest: "/tmp/promtail_initd_{{ promtail_vmid }}"
+    mode: '0755'
+  delegate_to: localhost
+
+- name: Copy Promtail init script to Proxmox host
+  ansible.builtin.copy:
+    src: "/tmp/promtail_initd_{{ promtail_vmid }}"
+    dest: "/tmp/promtail_initd_{{ promtail_vmid }}"
+    mode: '0755'
+  delegate_to: "{{ promtail_proxmox_node }}"
+
+- name: Push Promtail init script into container
+  ansible.builtin.shell: |
+    pct push {{ promtail_vmid }} /tmp/promtail_initd_{{ promtail_vmid }} /etc/init.d/promtail
+    pct exec {{ promtail_vmid }} -- chmod +x /etc/init.d/promtail
+  delegate_to: "{{ promtail_proxmox_node }}"
+
+- name: Enable and start Promtail
+  ansible.builtin.shell: |
+    pct exec {{ promtail_vmid }} -- sh -c "
+      rc-update add promtail default
+      rc-service promtail stop 2>/dev/null || true
+      rc-service promtail start
+    "
+  delegate_to: "{{ promtail_proxmox_node }}"
+
+- name: Verify Promtail is running
+  ansible.builtin.shell: |
+    pct exec {{ promtail_vmid }} -- rc-service promtail status
+  delegate_to: "{{ promtail_proxmox_node }}"
+  register: promtail_status
+  failed_when: "'started' not in promtail_status.stdout"
+
+- name: Cleanup temp files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/tmp/promtail_{{ promtail_vmid }}.yml"
+    - "/tmp/promtail_initd_{{ promtail_vmid }}"
+  delegate_to: localhost
+
+- name: Cleanup temp files on Proxmox
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/tmp/promtail_{{ promtail_vmid }}.yml"
+    - "/tmp/promtail_initd_{{ promtail_vmid }}"
+  delegate_to: "{{ promtail_proxmox_node }}"

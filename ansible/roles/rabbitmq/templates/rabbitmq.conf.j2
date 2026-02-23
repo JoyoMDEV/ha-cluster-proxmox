@@ -1,0 +1,13 @@
+# Cluster Konfiguration
+cluster_formation.peer_discovery_backend = classic_config
+{% for host in groups['rabbitmq_cluster'] %}
+cluster_formation.classic_config.nodes.{{ loop.index }} = rabbit@{{ host }}
+{% endfor %}
+cluster_formation.node_type = {{ rabbitmq_node_type }}
+
+# Netzwerk
+listeners.tcp.default = 5672
+management.tcp.port = 15672
+
+# Logging
+log.file.level = info

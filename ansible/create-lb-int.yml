@@ -1,0 +1,42 @@
+---
+- name: Create lb-int-1 Load Balancer
+  hosts: localhost
+  gather_facts: false
+  vars:
+    lxc_alpine_vmid: 121
+    lxc_alpine_hostname: "lb-int-1"
+    lxc_alpine_node: "pve3"
+    lxc_alpine_ip: "192.168.110.21"
+    lxc_alpine_gateway: "{{ default_gateway }}"
+    lxc_alpine_cores: 1
+    lxc_alpine_memory: 512
+  roles:
+    - lxc_alpine
+
+- name: Start container and wait
+  hosts: pve3
+  gather_facts: false
+  tasks:
+    - name: Start container
+      ansible.builtin.shell: |
+        pct start 121
+      register: container_start
+      failed_when: false
+      changed_when: "'already running' not in container_start.stderr"
+
+    - name: Wait for container to be ready
+      ansible.builtin.shell: |
+        pct exec 121 -- echo "ready"
+      register: container_ready
+      until: container_ready.rc == 0
+      retries: 12
+      delay: 5
+
+- name: Setup lb-int-1
+  hosts: pve3
+  gather_facts: false
+  vars:
+    lb_internal_vmid: 121
+    lb_internal_caddy_email: "admin@example.com"
+  roles:
+    - lb_internal

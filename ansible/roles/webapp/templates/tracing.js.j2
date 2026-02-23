@@ -1,0 +1,151 @@
+/**
+ * OpenTelemetry Node.js Auto-Instrumentation Bootstrap
+ * This file must be required BEFORE any other imports
+ * 
+ * Place at: /app/tracing.js
+ * Usage: node --require ./tracing.js app.js
+ */
+
+'use strict';
+
+const { NodeSDK } = require('@opentelemetry/sdk-node');
+const { getNodeAutoInstrumentations } = require('@opentelemetry/auto-instrumentations-node');
+const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-http');
+const { Resource } = require('@opentelemetry/resources');
+const { 
+  ATTR_SERVICE_NAME, 
+  ATTR_SERVICE_VERSION,
+} = require('@opentelemetry/semantic-conventions');
+const { diag, DiagConsoleLogger, DiagLogLevel } = require('@opentelemetry/api');
+const { W3CTraceContextPropagator, W3CBaggagePropagator, CompositePropagator } = require('@opentelemetry/core');
+
+// Configuration from environment
+const serviceName = process.env.OTEL_SERVICE_NAME || '{{ webapp_service_name | default("webapp") }}';
+const otlpEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT || '{{ webapp_otel_endpoint | default("http://192.168.110.100:4318") }}';
+const logLevel = process.env.OTEL_LOG_LEVEL || '{{ webapp_otel_log_level | default("warn") }}';
+
+// Set log level
+const diagLogLevel = {
+  'debug': DiagLogLevel.DEBUG,
+  'info': DiagLogLevel.INFO,
+  'warn': DiagLogLevel.WARN,
+  'error': DiagLogLevel.ERROR,
+  'none': DiagLogLevel.NONE,
+}[logLevel] || DiagLogLevel.WARN;
+
+diag.setLogger(new DiagConsoleLogger(), diagLogLevel);
+
+console.log(JSON.stringify({
+  timestamp: new Date().toISOString(),
+  level: 'info',
+  msg: 'Initializing OpenTelemetry',
+  service: serviceName,
+  otlpEndpoint: otlpEndpoint,
+}));
+
+// Parse resource attributes from env
+const resourceAttributes = {
+  [ATTR_SERVICE_NAME]: serviceName,
+  [ATTR_SERVICE_VERSION]: process.env.OTEL_SERVICE_VERSION || '1.0.0',
+};
+
+// Add custom attributes from OTEL_RESOURCE_ATTRIBUTES env var
+if (process.env.OTEL_RESOURCE_ATTRIBUTES) {
+  process.env.OTEL_RESOURCE_ATTRIBUTES.split(',').forEach(pair => {
+    const [key, value] = pair.split('=');
+    if (key && value) {
+      resourceAttributes[key.trim()] = value.trim();
+    }
+  });
+}
+
+// Create resource
+const resource = new Resource(resourceAttributes);
+
+// Configure trace exporter
+const traceExporter = new OTLPTraceExporter({
+  url: `${otlpEndpoint}/v1/traces`,
+});
+
+// Initialize the SDK
+const sdk = new NodeSDK({
+  resource: resource,
+  traceExporter: traceExporter,
+  textMapPropagator: new CompositePropagator({
+    propagators: [
+      new W3CTraceContextPropagator(),
+      new W3CBaggagePropagator(),
+    ],
+  }),
+  instrumentations: [
+    getNodeAutoInstrumentations({
+      '@opentelemetry/instrumentation-http': {
+        enabled: true,
+        ignoreIncomingRequestHook: (req) => {
+          // Ignore health check endpoints and static assets
+          const url = req.url || '';
+          return url === '/health' || 
+                 url === '/ready' || 
+                 url === '/metrics' ||
+                 url.startsWith('/_nuxt/') ||
+                 url.startsWith('/__nuxt');
+        },
+      },
+      '@opentelemetry/instrumentation-express': {
+        enabled: true,
+      },
+      '@opentelemetry/instrumentation-amqplib': {
+        enabled: true,
+      },
+      '@opentelemetry/instrumentation-pg': {
+        enabled: true,
+        enhancedDatabaseReporting: true,
+      },
+      // Disable noisy instrumentations
+      '@opentelemetry/instrumentation-fs': {
+        enabled: false,
+      },
+      '@opentelemetry/instrumentation-dns': {
+        enabled: false,
+      },
+      '@opentelemetry/instrumentation-net': {
+        enabled: false,
+      },
+    }),
+  ],
+});
+
+// Start the SDK
+sdk.start();
+
+console.log(JSON.stringify({
+  timestamp: new Date().toISOString(),
+  level: 'info',
+  msg: 'OpenTelemetry initialized successfully',
+  service: serviceName,
+}));
+
+// Graceful shutdown
+const shutdown = async () => {
+  console.log(JSON.stringify({
+    timestamp: new Date().toISOString(),
+    level: 'info',
+    msg: 'Shutting down OpenTelemetry SDK',
+    service: serviceName,
+  }));
+  
+  try {
+    await sdk.shutdown();
+  } catch (error) {
+    console.log(JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: 'error',
+      msg: 'Error shutting down OpenTelemetry SDK',
+      service: serviceName,
+      error: error.message,
+    }));
+  }
+};
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);

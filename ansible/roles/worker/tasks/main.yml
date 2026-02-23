@@ -1,0 +1,156 @@
+---
+- name: Create worker LXC containers
+  ansible.builtin.include_role:
+    name: lxc_alpine
+  vars:
+    lxc_alpine_vmid: "{{ item.vmid }}"
+    lxc_alpine_hostname: "{{ item.hostname }}"
+    lxc_alpine_node: "{{ item.node }}"
+    lxc_alpine_ip: "{{ item.ip }}"
+    lxc_alpine_gateway: "{{ worker_gateway }}"
+    lxc_alpine_storage: "{{ worker_storage }}"
+    lxc_alpine_cores: "{{ worker_cores }}"
+    lxc_alpine_memory: "{{ worker_memory }}"
+  loop: "{{ worker_nodes }}"
+
+- name: Start worker containers
+  ansible.builtin.shell: |
+    pct start {{ item.vmid }} || true
+  delegate_to: "{{ item.node }}"
+  loop: "{{ worker_nodes }}"
+
+- name: Wait for containers to be ready
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- echo ready
+  delegate_to: "{{ item.node }}"
+  loop: "{{ worker_nodes }}"
+  register: result
+  retries: 10
+  delay: 3
+  until: result.rc == 0
+
+- name: Install Node.js and npm
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- apk add nodejs npm
+  delegate_to: "{{ item.node }}"
+  loop: "{{ worker_nodes }}"
+
+- name: Create application directory
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- mkdir -p /app
+  delegate_to: "{{ item.node }}"
+  loop: "{{ worker_nodes }}"
+
+# --------------------------------------------------
+# Templates lokal erzeugen
+# --------------------------------------------------
+
+- name: Template worker files locally
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "/tmp/worker_{{ item.dest }}"
+    mode: "{{ item.mode | default('0644') }}"
+  delegate_to: localhost
+  loop:
+    - { src: "package.json.j2", dest: "package.json" }
+    - { src: "consumer.js.j2", dest: "consumer.js" }
+    - { src: "worker.initd.j2", dest: "worker.initd", mode: "0755" }
+    - { src: "tracing.js.j2", dest: "tracing.js" }
+
+# --------------------------------------------------
+# Auf Proxmox-Hosts kopieren
+# --------------------------------------------------
+
+- name: Copy worker files to Proxmox hosts
+  ansible.builtin.copy:
+    src: "/tmp/worker_{{ item.1 }}"
+    dest: "/tmp/worker_{{ item.1 }}"
+    mode: preserve
+  delegate_to: "{{ item.0.node }}"
+  loop: "{{ worker_nodes | product(['package.json', 'consumer.js', 'worker.initd', 'tracing.js']) | list }}"
+
+# --------------------------------------------------
+# In Container pushen
+# --------------------------------------------------
+
+- name: Push application files into containers
+  ansible.builtin.shell: |
+    pct push {{ item.0.vmid }} /tmp/worker_{{ item.1 }} /app/{{ item.1 }}
+  delegate_to: "{{ item.0.node }}"
+  loop: "{{ worker_nodes | product(['package.json', 'consumer.js', 'tracing.js']) | list }}"
+
+- name: Push init script into containers
+  ansible.builtin.shell: |
+    pct push {{ item.vmid }} /tmp/worker_worker.initd /etc/init.d/worker
+    pct exec {{ item.vmid }} -- chmod +x /etc/init.d/worker
+  delegate_to: "{{ item.node }}"
+  loop: "{{ worker_nodes }}"
+
+# --------------------------------------------------
+# Node.js Dependencies
+# --------------------------------------------------
+
+- name: Install npm dependencies
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- sh -c "cd /app && npm install --omit=dev"
+  delegate_to: "{{ item.node }}"
+  loop: "{{ worker_nodes }}"
+
+# --------------------------------------------------
+# Service aktivieren & starten
+# --------------------------------------------------
+
+- name: Enable worker service
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- rc-update add worker default
+  delegate_to: "{{ item.node }}"
+  loop: "{{ worker_nodes }}"
+  failed_when: false
+
+- name: Start worker service
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- rc-service worker start
+  delegate_to: "{{ item.node }}"
+  loop: "{{ worker_nodes }}"
+  failed_when: false
+
+- name: Wait for workers to start
+  ansible.builtin.pause:
+    seconds: 5
+
+- name: Check worker status
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- rc-service worker status
+  delegate_to: "{{ item.node }}"
+  loop: "{{ worker_nodes }}"
+  register: worker_status
+  failed_when: false
+
+- name: Show worker status
+  ansible.builtin.debug:
+    msg: "{{ item.stdout_lines | default(['No output']) }}"
+  loop: "{{ worker_status.results }}"
+
+# --------------------------------------------------
+# Cleanup
+# --------------------------------------------------
+
+- name: Cleanup worker temp files on localhost
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  delegate_to: localhost
+  loop:
+    - /tmp/worker_package.json
+    - /tmp/worker_consumer.js
+    - /tmp/worker_worker.initd
+    - /tmp/worker_tracing.js
+
+- name: Cleanup worker temp files on Proxmox hosts
+  ansible.builtin.file:
+    path: "/tmp/worker_{{ item.1 }}"
+    state: absent
+  delegate_to: "{{ item.0.node }}"
+  loop: "{{ worker_nodes | product(['package.json', 'consumer.js', 'worker.initd', 'tracing.js']) | list }}"
+  failed_when: false
+  

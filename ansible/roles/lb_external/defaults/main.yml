@@ -1,0 +1,12 @@
+---
+# lb_external role defaults
+lb_external_vmid: 111
+lb_external_proxmox_host: "pve1"
+
+# Caddy config
+lb_external_caddy_email: "admin@example.com"
+
+# Cloudflare Tunnel Token
+# Get this from: Cloudflare Zero Trust > Networks > Tunnels > your tunnel > Configure
+# Store in Ansible Vault as vault_cloudflare_tunnel_token
+lb_external_cloudflared_token: "{{ vault_cloudflare_tunnel_token }}"

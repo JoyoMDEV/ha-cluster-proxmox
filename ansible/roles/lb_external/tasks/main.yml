@@ -1,0 +1,129 @@
+---
+- name: Update apk repositories
+  ansible.builtin.shell: |
+    pct exec {{ lb_external_vmid }} -- apk update
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  changed_when: false
+
+- name: Install caddy
+  ansible.builtin.shell: |
+    pct exec {{ lb_external_vmid }} -- apk add caddy
+  delegate_to: "{{ lb_external_proxmox_host }}"
+
+- name: Create Caddy log directory with correct permissions
+  ansible.builtin.shell: |
+    pct exec {{ lb_external_vmid }} -- sh -c "
+      mkdir -p /var/log/caddy
+      chown caddy:caddy /var/log/caddy
+      chmod 755 /var/log/caddy
+    "
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  changed_when: true
+
+- name: Install cloudflared binary
+  ansible.builtin.shell: |
+    pct exec {{ lb_external_vmid }} -- sh -c "wget -O /usr/bin/cloudflared https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 && chmod +x /usr/bin/cloudflared"
+  delegate_to: "{{ lb_external_proxmox_host }}"
+
+- name: Template Caddyfile locally
+  ansible.builtin.template:
+    src: Caddyfile.j2
+    dest: /tmp/Caddyfile_{{ lb_external_vmid }}
+  delegate_to: localhost
+
+- name: Copy Caddyfile to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/Caddyfile_{{ lb_external_vmid }}
+    dest: /tmp/Caddyfile_{{ lb_external_vmid }}
+  delegate_to: "{{ lb_external_proxmox_host }}"
+
+- name: Push Caddyfile into container
+  ansible.builtin.shell: |
+    pct push {{ lb_external_vmid }} /tmp/Caddyfile_{{ lb_external_vmid }} /etc/caddy/Caddyfile
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  changed_when: true
+
+- name: Enable caddy service
+  ansible.builtin.shell: |
+    pct exec {{ lb_external_vmid }} -- rc-update add caddy default
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  register: lb_external_caddy_enable
+  changed_when: "'added' in lb_external_caddy_enable.stdout"
+  failed_when: false
+
+- name: Start caddy service
+  ansible.builtin.shell: |
+    pct exec {{ lb_external_vmid }} -- rc-service caddy start
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  register: lb_external_caddy_start
+  changed_when: "'Starting' in lb_external_caddy_start.stdout"
+  failed_when: false
+
+- name: Verify caddy is running
+  ansible.builtin.shell: |
+    pct exec {{ lb_external_vmid }} -- rc-service caddy status
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  register: lb_external_caddy_status
+  changed_when: false
+  failed_when: "'started' not in lb_external_caddy_status.stdout"
+
+- name: Template cloudflared init script locally
+  ansible.builtin.template:
+    src: cloudflared-init.j2
+    dest: /tmp/cloudflared_{{ lb_external_vmid }}
+    mode: '0755'
+  delegate_to: localhost
+
+- name: Copy cloudflared init to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/cloudflared_{{ lb_external_vmid }}
+    dest: /tmp/cloudflared_{{ lb_external_vmid }}
+    mode: '0755'
+  delegate_to: "{{ lb_external_proxmox_host }}"
+
+- name: Push cloudflared init into container
+  ansible.builtin.shell: |
+    pct push {{ lb_external_vmid }} /tmp/cloudflared_{{ lb_external_vmid }} /etc/init.d/cloudflared
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  changed_when: true
+
+- name: Make cloudflared init executable
+  ansible.builtin.shell: |
+    pct exec {{ lb_external_vmid }} -- chmod +x /etc/init.d/cloudflared
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  changed_when: false
+
+- name: Enable cloudflared service
+  ansible.builtin.shell: |
+    pct exec {{ lb_external_vmid }} -- rc-update add cloudflared default
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  register: lb_external_cloudflared_enable
+  changed_when: "'added' in lb_external_cloudflared_enable.stdout"
+  failed_when: false
+
+- name: Start cloudflared service
+  ansible.builtin.shell: |
+    pct exec {{ lb_external_vmid }} -- rc-service cloudflared start
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  register: lb_external_cloudflared_start
+  changed_when: "'Starting' in lb_external_cloudflared_start.stdout"
+  failed_when: false
+
+- name: Cleanup temp files on localhost
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/Caddyfile_{{ lb_external_vmid }}
+    - /tmp/cloudflared_{{ lb_external_vmid }}
+  delegate_to: localhost
+
+- name: Cleanup temp files on Proxmox host
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/Caddyfile_{{ lb_external_vmid }}
+    - /tmp/cloudflared_{{ lb_external_vmid }}
+  delegate_to: "{{ lb_external_proxmox_host }}"
+  

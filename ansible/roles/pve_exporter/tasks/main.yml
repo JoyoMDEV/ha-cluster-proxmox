@@ -1,0 +1,93 @@
+---
+# PVE Exporter setup in monitoring container
+
+- name: Install Python and pip in monitoring container
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      apk add --no-cache python3 py3-pip py3-wheel
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Install prometheus-pve-exporter
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      pip3 install prometheus-pve-exporter --break-system-packages
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Create pve_exporter config directory
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- mkdir -p /etc/pve_exporter
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Create pve_exporter user
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      adduser -D -H -s /sbin/nologin pve_exporter || true
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Template PVE exporter config locally
+  ansible.builtin.template:
+    src: pve.yml.j2
+    dest: /tmp/pve_exporter_{{ monitoring_vmid }}.yml
+  delegate_to: localhost
+
+- name: Copy PVE exporter config to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/pve_exporter_{{ monitoring_vmid }}.yml
+    dest: /tmp/pve_exporter_{{ monitoring_vmid }}.yml
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Push PVE exporter config into container
+  ansible.builtin.shell: |
+    pct push {{ monitoring_vmid }} /tmp/pve_exporter_{{ monitoring_vmid }}.yml /etc/pve_exporter/pve.yml
+    pct exec {{ monitoring_vmid }} -- chmod 600 /etc/pve_exporter/pve.yml
+    pct exec {{ monitoring_vmid }} -- chown pve_exporter:pve_exporter /etc/pve_exporter/pve.yml
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Template PVE exporter init script locally
+  ansible.builtin.template:
+    src: pve_exporter.initd.j2
+    dest: /tmp/pve_exporter_initd_{{ monitoring_vmid }}
+    mode: '0755'
+  delegate_to: localhost
+
+- name: Copy PVE exporter init script to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/pve_exporter_initd_{{ monitoring_vmid }}
+    dest: /tmp/pve_exporter_initd_{{ monitoring_vmid }}
+    mode: '0755'
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Push PVE exporter init script into container
+  ansible.builtin.shell: |
+    pct push {{ monitoring_vmid }} /tmp/pve_exporter_initd_{{ monitoring_vmid }} /etc/init.d/pve_exporter
+    pct exec {{ monitoring_vmid }} -- chmod +x /etc/init.d/pve_exporter
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Enable and start PVE exporter
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      rc-update add pve_exporter default
+      rc-service pve_exporter start
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Cleanup temp files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/pve_exporter_{{ monitoring_vmid }}.yml
+    - /tmp/pve_exporter_initd_{{ monitoring_vmid }}
+  delegate_to: localhost
+
+- name: Cleanup temp files on Proxmox
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/pve_exporter_{{ monitoring_vmid }}.yml
+    - /tmp/pve_exporter_initd_{{ monitoring_vmid }}
+  delegate_to: "{{ monitoring_node }}"

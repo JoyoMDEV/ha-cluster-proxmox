@@ -1,0 +1,32 @@
+---
+# OpenTelemetry Node.js Configuration
+otel_service_name: "{{ inventory_hostname }}"
+otel_service_version: "1.0.0"
+
+# OTLP Endpoint (Tempo)
+otel_exporter_otlp_endpoint: "http://{{ monitoring_ip | default('192.168.110.100') }}:{{ tempo_otlp_http_port | default('4318') }}"
+otel_exporter_otlp_protocol: "http/protobuf"
+
+# Loki endpoint for logs (direct push)
+otel_logs_endpoint: "http://{{ monitoring_ip | default('192.168.110.100') }}:{{ loki_port | default('3100') }}/loki/api/v1/push"
+
+# Sampling (1.0 = 100% of traces)
+otel_traces_sampler: "parentbased_traceidratio"
+otel_traces_sampler_arg: "1.0"
+
+# Resource attributes
+otel_resource_attributes:
+  service.namespace: "proxmox-lab"
+  deployment.environment: "production"
+
+# Node.js specific settings
+otel_node_options: "--require ./tracing.js"
+
+# Instrumentations to enable
+otel_instrumentations:
+  - "@opentelemetry/instrumentation-http"
+  - "@opentelemetry/instrumentation-express"
+  - "@opentelemetry/instrumentation-amqplib"
+  - "@opentelemetry/instrumentation-pg"
+  - "@opentelemetry/instrumentation-winston"
+  - "@opentelemetry/instrumentation-pino"

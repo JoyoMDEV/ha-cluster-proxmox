@@ -1,0 +1,118 @@
+---
+# Create LXC container for monitoring
+- name: Create monitoring LXC container
+  ansible.builtin.include_role:
+    name: lxc_alpine
+  vars:
+    lxc_alpine_vmid: "{{ monitoring_vmid }}"
+    lxc_alpine_hostname: "{{ monitoring_hostname }}"
+    lxc_alpine_node: "{{ monitoring_node }}"
+    lxc_alpine_ip: "{{ monitoring_ip }}"
+    lxc_alpine_gateway: "{{ monitoring_gateway }}"
+    lxc_alpine_cores: "{{ monitoring_cores }}"
+    lxc_alpine_memory: "{{ monitoring_memory }}"
+    lxc_alpine_storage: "{{ monitoring_storage }}"
+
+- name: Start monitoring container
+  ansible.builtin.shell: |
+    pct start {{ monitoring_vmid }}
+  delegate_to: "{{ monitoring_node }}"
+  register: container_start
+  failed_when: false
+  changed_when: "'already running' not in container_start.stderr"
+
+- name: Wait for container to be ready
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- echo "ready"
+  delegate_to: "{{ monitoring_node }}"
+  register: container_ready
+  until: container_ready.rc == 0
+  retries: 12
+  delay: 5
+
+# Install packages
+- name: Update apk and install dependencies
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      apk update && 
+      apk add --no-cache \
+        curl \
+        wget \
+        tar \
+        gzip \
+        ca-certificates \
+        tzdata \
+        su-exec
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+# Create directories
+- name: Create data directories
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      mkdir -p {{ prometheus_data_dir }} {{ grafana_data_dir }} {{ loki_data_dir }} {{ tempo_data_dir }}
+      mkdir -p /etc/prometheus /etc/grafana /etc/loki /etc/tempo
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+# Setup individual services
+- name: Setup Prometheus
+  ansible.builtin.include_tasks: prometheus.yml
+
+- name: Setup Loki
+  ansible.builtin.include_tasks: loki.yml
+
+- name: Setup Tempo
+  ansible.builtin.include_tasks: tempo.yml
+
+- name: Setup Grafana
+  ansible.builtin.include_tasks: grafana.yml
+
+# Start all services
+- name: Enable and start all monitoring services
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      rc-update add prometheus default
+      rc-update add loki default
+      rc-update add tempo default
+      rc-update add grafana default
+      rc-service prometheus start
+      rc-service loki start
+      rc-service tempo start
+      rc-service grafana start
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Wait for services to be ready
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      sleep 5
+      curl -s http://localhost:{{ prometheus_port }}/-/healthy && echo 'Prometheus OK'
+      curl -s http://localhost:{{ grafana_port }}/api/health && echo 'Grafana OK'
+      curl -s http://localhost:{{ loki_port }}/ready && echo 'Loki OK'
+      curl -s http://localhost:{{ tempo_port }}/ready && echo 'Tempo OK'
+    "
+  delegate_to: "{{ monitoring_node }}"
+  register: services_health
+  retries: 6
+  delay: 10
+  until: services_health.rc == 0
+
+- name: Print access information
+  ansible.builtin.debug:
+    msg: |
+      Monitoring stack deployed successfully!
+      
+      Access URLs (from network):
+      - Grafana:    http://{{ monitoring_ip }}:{{ grafana_port }}
+      - Prometheus: http://{{ monitoring_ip }}:{{ prometheus_port }}
+      - Loki:       http://{{ monitoring_ip }}:{{ loki_port }}
+      - Tempo:      http://{{ monitoring_ip }}:{{ tempo_port }}
+      
+      Grafana credentials:
+      - User: {{ grafana_admin_user }}
+      - Pass: {{ grafana_admin_password }}
+      
+      OTLP endpoints for tracing:
+      - gRPC: {{ monitoring_ip }}:{{ tempo_otlp_grpc_port }}
+      - HTTP: {{ monitoring_ip }}:{{ tempo_otlp_http_port }}

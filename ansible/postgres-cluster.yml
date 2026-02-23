@@ -1,0 +1,6 @@
+---
+- name: Deploy PostgreSQL/Patroni cluster
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - postgres_cluster

@@ -1,0 +1,87 @@
+---
+# Playbook: Setup Nuxt3 Webapp Containers
+# Creates two Alpine LXC containers for the SSR frontend
+
+- name: Create webapp-1 container
+  hosts: localhost
+  gather_facts: false
+  vars:
+    lxc_alpine_vmid: 131
+    lxc_alpine_hostname: "webapp-1"
+    lxc_alpine_node: "pve1"
+    lxc_alpine_ip: "192.168.110.31"
+    lxc_alpine_gateway: "{{ default_gateway }}"
+    lxc_alpine_cores: 2
+    lxc_alpine_memory: 4096
+  roles:
+    - lxc_alpine
+
+- name: Create webapp-2 container
+  hosts: localhost
+  gather_facts: false
+  vars:
+    lxc_alpine_vmid: 132
+    lxc_alpine_hostname: "webapp-2"
+    lxc_alpine_node: "pve2"
+    lxc_alpine_ip: "192.168.110.32"
+    lxc_alpine_gateway: "{{ default_gateway }}"
+    lxc_alpine_cores: 2
+    lxc_alpine_memory: 4096
+  roles:
+    - lxc_alpine
+
+- name: Start webapp-1 and wait for readiness
+  hosts: pve1
+  gather_facts: false
+  tasks:
+    - name: Start webapp-1 container
+      ansible.builtin.shell: |
+        pct start 131
+      register: container_start
+      failed_when: false
+      changed_when: "'already running' not in container_start.stderr"
+
+    - name: Wait for webapp-1 to be ready
+      ansible.builtin.shell: |
+        pct exec 131 -- echo "ready"
+      register: container_ready
+      until: container_ready.rc == 0
+      retries: 12
+      delay: 5
+
+- name: Start webapp-2 and wait for readiness
+  hosts: pve2
+  gather_facts: false
+  tasks:
+    - name: Start webapp-2 container
+      ansible.builtin.shell: |
+        pct start 132
+      register: container_start
+      failed_when: false
+      changed_when: "'already running' not in container_start.stderr"
+
+    - name: Wait for webapp-2 to be ready
+      ansible.builtin.shell: |
+        pct exec 132 -- echo "ready"
+      register: container_ready
+      until: container_ready.rc == 0
+      retries: 12
+      delay: 5
+
+- name: Configure webapp-1
+  hosts: pve1
+  gather_facts: false
+  vars:
+    webapp_vmid: 131
+    webapp_ip: "192.168.110.31"
+  roles:
+    - webapp
+
+- name: Configure webapp-2
+  hosts: pve2
+  gather_facts: false
+  vars:
+    webapp_vmid: 132
+    webapp_ip: "192.168.110.32"
+  roles:
+    - webapp

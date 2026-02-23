@@ -1,0 +1,181 @@
+---
+# Playbook für die exakte Inventory-Struktur des Users
+# Liest proxmox_node und proxmox_id direkt aus der Inventory
+#
+# Verwendung:
+#   ansible-playbook -i inventory.ini setup_ha_from_inventory.yml
+
+- name: Setup HA Affinity Rules from Inventory
+  hosts: proxmox_cluster[0]  # Nur auf dem ersten Cluster-Node ausführen
+  gather_facts: false
+  
+  vars:
+    # Gruppen die HA-managed werden sollen
+    ha_groups:
+      - caddy_external
+      - caddy_internal  
+      - webapp
+      - rabbitmq_cluster
+      - consumers
+      - databases
+      - monitoring
+    
+    # Proxmox Cluster Nodes
+    cluster_nodes: "{{ groups['proxmox_cluster'] }}"
+  
+  tasks:
+    # --------------------------------------------------
+    # Container-Liste aus Inventory erstellen
+    # --------------------------------------------------
+    
+    - name: Initialize container list
+      ansible.builtin.set_fact:
+        all_ha_containers: []
+    
+    - name: Build list of hosts from ha_groups
+      ansible.builtin.set_fact:
+        ha_hosts_list: []
+    
+    - name: Add hosts from each group
+      ansible.builtin.set_fact:
+        ha_hosts_list: "{{ (ha_hosts_list + groups[item]) | unique }}"
+      loop: "{{ ha_groups }}"
+      when: item in groups
+    
+    - name: Collect containers from inventory groups
+      ansible.builtin.set_fact:
+        all_ha_containers: >-
+          {{ 
+            all_ha_containers + [{
+              'hostname': item,
+              'vmid': hostvars[item].proxmox_id | default(hostvars[item].vmid) | default(omit),
+              'proxmox_node': hostvars[item].proxmox_node
+            }]
+          }}
+      loop: "{{ ha_hosts_list }}"
+      when:
+        - item in groups['all']
+        - hostvars[item].proxmox_node is defined
+        - hostvars[item].proxmox_id is defined or hostvars[item].vmid is defined
+    
+    - name: Show discovered containers
+      ansible.builtin.debug:
+        msg: |
+          Gefundene Container für HA-Management:
+          {% for ct in all_ha_containers %}
+          - {{ ct.hostname }}: VMID={{ ct.vmid }}, Primary Node={{ ct.proxmox_node }}
+          {% endfor %}
+    
+    # --------------------------------------------------
+    # HA Resources erstellen
+    # --------------------------------------------------
+    
+    - name: Get current HA config
+      ansible.builtin.command: ha-manager config
+      register: current_ha_config
+      changed_when: false
+      failed_when: false
+    
+    - name: Add containers to HA
+      ansible.builtin.shell: |
+        set -e
+        RESOURCE="ct:{{ item.vmid }}"
+        
+        if echo "{{ current_ha_config.stdout }}" | grep -q "^${RESOURCE}"; then
+          echo "SKIP: ${RESOURCE} already in HA"
+        else
+          ha-manager add "${RESOURCE}" --state started --max_restart 2 --max_relocate 2
+          echo "ADDED: ${RESOURCE}"
+        fi
+      loop: "{{ all_ha_containers }}"
+      loop_control:
+        label: "{{ item.hostname }} (ct:{{ item.vmid }})"
+      register: add_results
+      changed_when: "'ADDED' in add_results.stdout"
+    
+    # --------------------------------------------------
+    # Node Affinity Rules erstellen
+    # --------------------------------------------------
+    
+    - name: Get current HA rules
+      ansible.builtin.shell: cat /etc/pve/ha/rules.cfg 2>/dev/null || echo ""
+      register: current_ha_rules
+      changed_when: false
+    
+    - name: Create/Update Node Affinity Rules
+      ansible.builtin.shell: |
+        set -e
+        
+        VMID="{{ item.vmid }}"
+        PRIMARY="{{ item.proxmox_node }}"
+        RESOURCE="ct:${VMID}"
+        RULE_NAME="ha-rule-${VMID}"
+        
+        # Nodes-String erstellen: Primary bekommt Priorität 2, andere Priorität 1
+        # Format: pve1:2,pve2:1,pve3:1
+        NODES_STRING="${PRIMARY}:2"
+        for NODE in {{ cluster_nodes | reject('equalto', item.proxmox_node) | join(' ') }}; do
+          NODES_STRING="${NODES_STRING},${NODE}:1"
+        done
+        
+        echo "Container: {{ item.hostname }}"
+        echo "Resource: ${RESOURCE}"
+        echo "Nodes: ${NODES_STRING}"
+        
+        if echo "{{ current_ha_rules.stdout }}" | grep -q "^node-affinity: ${RULE_NAME}"; then
+          echo "Updating existing rule..."
+          ha-manager rules set node-affinity "${RULE_NAME}" \
+            --resources "${RESOURCE}" \
+            --nodes "${NODES_STRING}"
+          echo "UPDATED: ${RULE_NAME}"
+        else
+          echo "Creating new rule..."
+          ha-manager rules add node-affinity "${RULE_NAME}" \
+            --resources "${RESOURCE}" \
+            --nodes "${NODES_STRING}"
+          echo "CREATED: ${RULE_NAME}"
+        fi
+      loop: "{{ all_ha_containers }}"
+      loop_control:
+        label: "{{ item.hostname }} -> {{ item.proxmox_node }}:2, others:1"
+      register: rule_results
+      changed_when: "'CREATED' in rule_results.stdout"
+    
+    # --------------------------------------------------
+    # Failback aktivieren
+    # --------------------------------------------------
+    
+    - name: Enable failback for all HA resources
+      ansible.builtin.command: >
+        ha-manager set ct:{{ item.vmid }} --failback 1
+      loop: "{{ all_ha_containers }}"
+      loop_control:
+        label: "Failback ct:{{ item.vmid }}"
+      changed_when: false
+    
+    # --------------------------------------------------
+    # Abschluss-Verifikation
+    # --------------------------------------------------
+    
+    - name: Get final HA configuration
+      ansible.builtin.shell: |
+        echo "╔══════════════════════════════════════════════════════════════╗"
+        echo "║                    HA RESOURCES                              ║"
+        echo "╚══════════════════════════════════════════════════════════════╝"
+        ha-manager config
+        echo ""
+        echo "╔══════════════════════════════════════════════════════════════╗"
+        echo "║                    HA RULES                                  ║"
+        echo "╚══════════════════════════════════════════════════════════════╝"
+        cat /etc/pve/ha/rules.cfg 2>/dev/null || echo "(keine)"
+        echo ""
+        echo "╔══════════════════════════════════════════════════════════════╗"
+        echo "║                    HA STATUS                                 ║"
+        echo "╚══════════════════════════════════════════════════════════════╝"
+        ha-manager status
+      register: final_config
+      changed_when: false
+    
+    - name: Display final HA configuration
+      ansible.builtin.debug:
+        msg: "{{ final_config.stdout_lines }}"

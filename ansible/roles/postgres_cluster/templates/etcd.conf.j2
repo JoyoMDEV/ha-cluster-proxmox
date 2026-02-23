@@ -1,0 +1,10 @@
+name: "{{ etcd_name }}"
+data-dir: "/var/lib/etcd"
+enable-v2: true
+listen-client-urls: "http://{{ etcd_ip }}:2379,http://127.0.0.1:2379"
+advertise-client-urls: "http://{{ etcd_ip }}:2379"
+listen-peer-urls: "http://{{ etcd_ip }}:2380"
+initial-advertise-peer-urls: "http://{{ etcd_ip }}:2380"
+initial-cluster: "{% for node in postgres_cluster_nodes %}{{ node.hostname }}=http://{{ node.ip }}:2380{% if not loop.last %},{% endif %}{% endfor %}"
+initial-cluster-state: "new"
+initial-cluster-token: "etcd-postgres-cluster"

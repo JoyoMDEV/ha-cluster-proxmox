@@ -1,0 +1,20 @@
+---
+node_exporter_version: "1.8.2"
+node_exporter_port: 9100
+node_exporter_user: "node_exporter"
+
+# Collectors to enable (default + useful ones for Proxmox)
+node_exporter_collectors:
+  - cpu
+  - diskstats
+  - filesystem
+  - loadavg
+  - meminfo
+  - netdev
+  - stat
+  - time
+  - uname
+  - vmstat
+  - systemd
+  # Important for LXC container metrics
+  - textfile

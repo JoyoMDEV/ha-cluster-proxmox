@@ -1,0 +1,77 @@
+#!/sbin/openrc-run
+name="webapp"
+description="Nuxt3 SSR Application"
+command="/app/run-webapp.sh"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/webapp.log"
+error_log="/var/log/webapp.err"
+
+# Node.js Environment
+export NODE_ENV="production"
+export HOST="{{ webapp_host | default('0.0.0.0') }}"
+export PORT="{{ webapp_port | default('3000') }}"
+export NITRO_HOST="{{ webapp_host | default('0.0.0.0') }}"
+export NITRO_PORT="{{ webapp_port | default('3000') }}"
+
+# RabbitMQ Config
+export RABBITMQ_HOST="{{ webapp_rabbitmq_host | default('192.168.110.21') }}"
+export RABBITMQ_USER="{{ webapp_rabbitmq_user | default('webapp') }}"
+export RABBITMQ_PASS="{{ webapp_rabbitmq_pass | default('webapp_secret') }}"
+export RABBITMQ_PORT="{{ webapp_rabbitmq_port | default('5672') }}"
+export RABBITMQ_QUEUE="{{ webapp_rabbitmq_queue | default('customers') }}"
+
+# Node.js Memory Settings (include OTEL tracing bootstrap)
+{% if webapp_otel_enabled | default(true) %}
+export NODE_OPTIONS="--max-old-space-size={{ webapp_heap_size_mb | default(4096) }} --expose-gc --require /app/tracing.js"
+{% else %}
+export NODE_OPTIONS="--max-old-space-size={{ webapp_heap_size_mb | default(4096) }} --expose-gc"
+{% endif %}
+export UV_THREADPOOL_SIZE={{ webapp_threadpool_size | default(4) }}
+
+# OpenTelemetry Configuration
+{% if webapp_otel_enabled | default(true) %}
+export OTEL_SERVICE_NAME="webapp-{{ inventory_hostname | default('webapp') }}"
+export OTEL_EXPORTER_OTLP_ENDPOINT="{{ webapp_otel_endpoint | default('http://192.168.110.100:4318') }}"
+export OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf"
+export OTEL_RESOURCE_ATTRIBUTES="service.namespace=proxmox-lab,deployment.environment=production,host.name={{ inventory_hostname | default('webapp') }}"
+export OTEL_TRACES_SAMPLER="parentbased_traceidratio"
+export OTEL_TRACES_SAMPLER_ARG="{{ webapp_otel_sample_rate | default('1.0') }}"
+export OTEL_LOG_LEVEL="{{ webapp_otel_log_level | default('warn') }}"
+{% endif %}
+
+depend() {
+    need net
+    after firewall
+}
+
+start_pre() {
+    checkpath --directory --owner root:root --mode 0755 /var/log
+    chmod +x /app/run-webapp.sh 2>/dev/null || true
+}
+
+stop() {
+    ebegin "Stopping ${name}"
+    if [ -f "${pidfile}" ]; then
+        WRAPPER_PID=$(cat ${pidfile})
+        NODE_PID=$(pgrep -P $WRAPPER_PID -f "node" 2>/dev/null || true)
+        
+        # Graceful shutdown
+        [ -n "$NODE_PID" ] && kill -TERM $NODE_PID 2>/dev/null
+        kill -TERM $WRAPPER_PID 2>/dev/null
+        
+        # Wait max 30s
+        local timeout=30
+        while [ $timeout -gt 0 ]; do
+            kill -0 $WRAPPER_PID 2>/dev/null || break
+            sleep 1
+            timeout=$((timeout - 1))
+        done
+        
+        # Force kill
+        kill -KILL $WRAPPER_PID 2>/dev/null || true
+        [ -n "$NODE_PID" ] && kill -KILL $NODE_PID 2>/dev/null || true
+        rm -f ${pidfile}
+    fi
+    eend $?
+}

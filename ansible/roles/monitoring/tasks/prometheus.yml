@@ -1,0 +1,80 @@
+---
+# Prometheus setup for Alpine LXC
+
+- name: Download and install Prometheus
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      cd /tmp
+      PROM_VERSION='2.54.1'
+      wget -q https://github.com/prometheus/prometheus/releases/download/v\${PROM_VERSION}/prometheus-\${PROM_VERSION}.linux-amd64.tar.gz
+      tar xzf prometheus-\${PROM_VERSION}.linux-amd64.tar.gz
+      cp prometheus-\${PROM_VERSION}.linux-amd64/prometheus /usr/local/bin/
+      cp prometheus-\${PROM_VERSION}.linux-amd64/promtool /usr/local/bin/
+      chmod +x /usr/local/bin/prometheus /usr/local/bin/promtool
+      rm -rf prometheus-\${PROM_VERSION}.linux-amd64*
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Create prometheus user
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      adduser -D -H -s /sbin/nologin prometheus || true
+      chown -R prometheus:prometheus {{ prometheus_data_dir }}
+      chown -R prometheus:prometheus /etc/prometheus
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Template Prometheus config locally
+  ansible.builtin.template:
+    src: prometheus.yml.j2
+    dest: /tmp/prometheus_{{ monitoring_vmid }}.yml
+  delegate_to: localhost
+
+- name: Copy Prometheus config to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/prometheus_{{ monitoring_vmid }}.yml
+    dest: /tmp/prometheus_{{ monitoring_vmid }}.yml
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Push Prometheus config into container
+  ansible.builtin.shell: |
+    pct push {{ monitoring_vmid }} /tmp/prometheus_{{ monitoring_vmid }}.yml /etc/prometheus/prometheus.yml
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Template Prometheus init script locally
+  ansible.builtin.template:
+    src: prometheus.initd.j2
+    dest: /tmp/prometheus_initd_{{ monitoring_vmid }}
+    mode: '0755'
+  delegate_to: localhost
+
+- name: Copy Prometheus init script to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/prometheus_initd_{{ monitoring_vmid }}
+    dest: /tmp/prometheus_initd_{{ monitoring_vmid }}
+    mode: '0755'
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Push Prometheus init script into container
+  ansible.builtin.shell: |
+    pct push {{ monitoring_vmid }} /tmp/prometheus_initd_{{ monitoring_vmid }} /etc/init.d/prometheus
+    pct exec {{ monitoring_vmid }} -- chmod +x /etc/init.d/prometheus
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Cleanup Prometheus temp files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/prometheus_{{ monitoring_vmid }}.yml
+    - /tmp/prometheus_initd_{{ monitoring_vmid }}
+  delegate_to: localhost
+
+- name: Cleanup Prometheus temp files on Proxmox
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/prometheus_{{ monitoring_vmid }}.yml
+    - /tmp/prometheus_initd_{{ monitoring_vmid }}
+  delegate_to: "{{ monitoring_node }}"

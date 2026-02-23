@@ -1,0 +1,10 @@
+{
+    "scripts": {
+        "start": "concurrently \"npm run start:fe\" \"npm run start:be\"",
+        "start:be": "docker compose up -d postgres && docker compose up -d rabbitmq && docker compose up -d rabbitconsumer && docker compose logs -f rabbitconsumer",
+        "start:fe": "npm --prefix webapp run dev"
+    },
+    "devDependencies": {
+        "concurrently": "^9.2.1"
+    }
+}

@@ -1,0 +1,178 @@
+---
+# Role: webapp
+# Configures Alpine LXC for running Nuxt3 SSR application with OpenTelemetry
+
+# Container vorbereiten
+- name: Install Node.js
+  ansible.builtin.shell: |
+    pct exec {{ webapp_vmid }} -- sh -c '
+      apk update &&
+      apk add --no-cache nodejs
+    '
+  changed_when: true
+
+- name: Create app directory
+  ansible.builtin.shell: |
+    pct exec {{ webapp_vmid }} -- mkdir -p /app
+  changed_when: true
+
+# Output + node_modules hochladen
+- name: Create output tarball
+  ansible.builtin.shell: |
+    cd {{ playbook_dir }}/../webapp &&
+    tar czf /tmp/webapp_output_{{ webapp_vmid }}.tar.gz .output node_modules
+  delegate_to: localhost
+  changed_when: true
+
+- name: Push output tarball to Proxmox host
+  ansible.builtin.copy:
+    src: "/tmp/webapp_output_{{ webapp_vmid }}.tar.gz"
+    dest: "/tmp/webapp_output_{{ webapp_vmid }}.tar.gz"
+    mode: "0644"
+
+- name: Push tarball into container
+  ansible.builtin.shell: |
+    pct push {{ webapp_vmid }} /tmp/webapp_output_{{ webapp_vmid }}.tar.gz /tmp/webapp_output.tar.gz
+
+- name: Extract output in container
+  ansible.builtin.shell: |
+    pct exec {{ webapp_vmid }} -- sh -c '
+      cd /app &&
+      rm -rf .output node_modules &&
+      tar xzf /tmp/webapp_output.tar.gz &&
+      rm /tmp/webapp_output.tar.gz
+    '
+  changed_when: true
+
+# OpenTelemetry Tracing Setup
+- name: Template tracing.js locally
+  ansible.builtin.template:
+    src: tracing.js.j2
+    dest: "/tmp/tracing_{{ webapp_vmid }}.js"
+    mode: "0644"
+  delegate_to: localhost
+  when: webapp_otel_enabled | default(true)
+
+- name: Copy tracing.js to Proxmox host
+  ansible.builtin.copy:
+    src: "/tmp/tracing_{{ webapp_vmid }}.js"
+    dest: "/tmp/tracing_{{ webapp_vmid }}.js"
+    mode: "0644"
+  when: webapp_otel_enabled | default(true)
+
+- name: Push tracing.js into container
+  ansible.builtin.shell: |
+    pct push {{ webapp_vmid }} /tmp/tracing_{{ webapp_vmid }}.js /app/tracing.js
+  when: webapp_otel_enabled | default(true)
+
+- name: Cleanup tracing.js temp files
+  ansible.builtin.file:
+    path: "/tmp/tracing_{{ webapp_vmid }}.js"
+    state: absent
+  delegate_to: localhost
+  when: webapp_otel_enabled | default(true)
+
+- name: Cleanup tracing.js on Proxmox host
+  ansible.builtin.file:
+    path: "/tmp/tracing_{{ webapp_vmid }}.js"
+    state: absent
+  when: webapp_otel_enabled | default(true)
+
+# Run-Wrapper Script
+- name: Template run-webapp.sh locally
+  ansible.builtin.template:
+    src: run-webapp.sh.j2
+    dest: "/tmp/run_webapp_{{ webapp_vmid }}.sh"
+    mode: "0755"
+  delegate_to: localhost
+
+- name: Copy run-webapp.sh to Proxmox host
+  ansible.builtin.copy:
+    src: "/tmp/run_webapp_{{ webapp_vmid }}.sh"
+    dest: "/tmp/run_webapp_{{ webapp_vmid }}.sh"
+    mode: "0755"
+
+- name: Push run-webapp.sh into container
+  ansible.builtin.shell: |
+    pct push {{ webapp_vmid }} /tmp/run_webapp_{{ webapp_vmid }}.sh /app/run-webapp.sh
+    pct exec {{ webapp_vmid }} -- chmod +x /app/run-webapp.sh
+
+- name: Cleanup run-webapp.sh temp files
+  ansible.builtin.file:
+    path: "/tmp/run_webapp_{{ webapp_vmid }}.sh"
+    state: absent
+  delegate_to: localhost
+
+- name: Cleanup run-webapp.sh on Proxmox host
+  ansible.builtin.file:
+    path: "/tmp/run_webapp_{{ webapp_vmid }}.sh"
+    state: absent
+
+# Init Script
+- name: Template OpenRC init script
+  ansible.builtin.template:
+    src: webapp-init.j2
+    dest: "/tmp/webapp_init_{{ webapp_vmid }}"
+    mode: "0755"
+  delegate_to: localhost
+
+- name: Copy init script to Proxmox host
+  ansible.builtin.copy:
+    src: "/tmp/webapp_init_{{ webapp_vmid }}"
+    dest: "/tmp/webapp_init_{{ webapp_vmid }}"
+    mode: "0755"
+
+- name: Push init script to container
+  ansible.builtin.shell: |
+    pct push {{ webapp_vmid }} /tmp/webapp_init_{{ webapp_vmid }} /etc/init.d/webapp
+    pct exec {{ webapp_vmid }} -- chmod +x /etc/init.d/webapp
+
+- name: Cleanup init script temp files
+  ansible.builtin.file:
+    path: "/tmp/webapp_init_{{ webapp_vmid }}"
+    state: absent
+  delegate_to: localhost
+
+- name: Cleanup init script on Proxmox host
+  ansible.builtin.file:
+    path: "/tmp/webapp_init_{{ webapp_vmid }}"
+    state: absent
+
+- name: Enable webapp service
+  ansible.builtin.shell: |
+    pct exec {{ webapp_vmid }} -- rc-update add webapp default
+  register: rc_update
+  failed_when: false
+  changed_when: "'added' in rc_update.stdout"
+
+- name: Restart webapp service
+  ansible.builtin.shell: |
+    pct exec {{ webapp_vmid }} -- rc-service webapp restart
+  changed_when: true
+
+- name: Verify webapp is running
+  ansible.builtin.shell: |
+    pct exec {{ webapp_vmid }} -- rc-service webapp status
+  register: service_status
+  changed_when: false
+
+# Cleanup
+- name: Cleanup local tarball
+  ansible.builtin.file:
+    path: "/tmp/webapp_output_{{ webapp_vmid }}.tar.gz"
+    state: absent
+  delegate_to: localhost
+
+- name: Cleanup remote tarball
+  ansible.builtin.file:
+    path: "/tmp/webapp_output_{{ webapp_vmid }}.tar.gz"
+    state: absent
+
+- name: Display webapp info
+  ansible.builtin.debug:
+    msg: |
+      Webapp deployed successfully!
+      
+      Service: http://{{ webapp_ip | default('unknown') }}:{{ webapp_port }}
+      OpenTelemetry: {{ 'enabled' if webapp_otel_enabled | default(true) else 'disabled' }}
+      OTLP Endpoint: {{ webapp_otel_endpoint }}

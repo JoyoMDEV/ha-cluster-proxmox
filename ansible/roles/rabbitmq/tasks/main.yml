@@ -1,0 +1,181 @@
+---
+# Installation
+- name: Update apk repositories
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- apk update
+  delegate_to: "{{ proxmox_node }}"
+  changed_when: false
+
+- name: Install RabbitMQ and Erlang
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- apk add rabbitmq-server erlang python3
+  delegate_to: "{{ proxmox_node }}"
+
+# Hostname konfigurieren
+- name: Set hostname
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- sh -c "echo '{{ inventory_hostname }}' > /etc/hostname && hostname {{ inventory_hostname }}"
+  delegate_to: "{{ proxmox_node }}"
+  changed_when: true
+
+# Hosts-Datei für Cluster
+- name: Add cluster hosts to /etc/hosts
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- sh -c "grep -q '{{ item }}' /etc/hosts || echo '{{ hostvars[item].ansible_host }} {{ item }}' >> /etc/hosts"
+  delegate_to: "{{ proxmox_node }}"
+  loop: "{{ groups['rabbitmq_cluster'] }}"
+  changed_when: true
+
+# Erlang Cookie
+- name: Set Erlang cookie
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- sh -c "echo '{{ rabbitmq_erlang_cookie }}' > /var/lib/rabbitmq/.erlang.cookie && chmod 400 /var/lib/rabbitmq/.erlang.cookie && chown rabbitmq:rabbitmq /var/lib/rabbitmq/.erlang.cookie"
+  delegate_to: "{{ proxmox_node }}"
+  changed_when: true
+  no_log: true
+
+# Verzeichnis erstellen
+- name: Create RabbitMQ config directory
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- mkdir -p /etc/rabbitmq
+  delegate_to: "{{ proxmox_node }}"
+  changed_when: true
+
+# RabbitMQ Konfiguration
+- name: Template RabbitMQ config locally
+  ansible.builtin.template:
+    src: rabbitmq.conf.j2
+    dest: /tmp/rabbitmq_{{ rabbitmq_vmid }}.conf
+  delegate_to: localhost
+
+- name: Copy RabbitMQ config to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/rabbitmq_{{ rabbitmq_vmid }}.conf
+    dest: /tmp/rabbitmq_{{ rabbitmq_vmid }}.conf
+  delegate_to: "{{ proxmox_node }}"
+
+- name: Push RabbitMQ config into container
+  ansible.builtin.shell: |
+    pct push {{ rabbitmq_vmid }} /tmp/rabbitmq_{{ rabbitmq_vmid }}.conf /etc/rabbitmq/rabbitmq.conf
+  delegate_to: "{{ proxmox_node }}"
+  changed_when: true
+
+# Plugins aktivieren
+- name: Enable RabbitMQ plugins
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- rabbitmq-plugins enable {{ rabbitmq_plugins | join(' ') }}
+  delegate_to: "{{ proxmox_node }}"
+  changed_when: true
+
+# Service starten
+- name: Enable RabbitMQ service
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- rc-update add rabbitmq-server default
+  delegate_to: "{{ proxmox_node }}"
+  register: rabbitmq_enable
+  changed_when: "'added' in rabbitmq_enable.stdout"
+  failed_when: false
+
+- name: Start RabbitMQ service
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- rc-service rabbitmq-server start
+  delegate_to: "{{ proxmox_node }}"
+  register: rabbitmq_start
+  changed_when: "'Starting' in rabbitmq_start.stdout"
+  failed_when: false
+
+- name: Wait for RabbitMQ to be ready
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- rabbitmqctl status
+  delegate_to: "{{ proxmox_node }}"
+  register: rabbitmq_status
+  until: rabbitmq_status.rc == 0
+  retries: 12
+  delay: 5
+
+# User erstellen (nur auf erstem Node)
+- name: Create admin user
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- rabbitmqctl add_user {{ rabbitmq_default_user }} {{ rabbitmq_default_pass }}
+  delegate_to: "{{ proxmox_node }}"
+  run_once: true
+  register: rabbitmq_user_create
+  failed_when: false
+  changed_when: rabbitmq_user_create.rc == 0
+  no_log: true
+
+- name: Set admin permissions
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- rabbitmqctl set_permissions -p {{ rabbitmq_vhost }} {{ rabbitmq_default_user }} '.*' '.*' '.*'
+  delegate_to: "{{ proxmox_node }}"
+  run_once: true
+  changed_when: true
+
+- name: Set admin tags
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- rabbitmqctl set_user_tags {{ rabbitmq_default_user }} administrator
+  delegate_to: "{{ proxmox_node }}"
+  run_once: true
+  changed_when: true
+
+- name: Delete guest user
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- rabbitmqctl delete_user guest
+  delegate_to: "{{ proxmox_node }}"
+  run_once: true
+  register: rabbitmq_guest_delete
+  failed_when: false
+  changed_when: rabbitmq_guest_delete.rc == 0
+
+# Cleanup
+- name: Cleanup temp files on Proxmox host
+  ansible.builtin.file:
+    path: /tmp/rabbitmq_{{ rabbitmq_vmid }}.conf
+    state: absent
+  delegate_to: "{{ proxmox_node }}"
+
+- name: Cleanup temp files locally
+  ansible.builtin.file:
+    path: /tmp/rabbitmq_{{ rabbitmq_vmid }}.conf
+    state: absent
+  delegate_to: localhost
+
+# rabbitmqadmin installieren
+- name: Install rabbitmqadmin
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- sh -c 'wget -O /usr/local/bin/rabbitmqadmin http://127.0.0.1:15672/cli/rabbitmqadmin && chmod +x /usr/local/bin/rabbitmqadmin'
+  delegate_to: "{{ proxmox_node }}"
+  run_once: true
+  register: rabbitmqadmin_install
+  failed_when: false
+  changed_when: rabbitmqadmin_install.rc == 0
+
+# Quorum Queue erstellen
+- name: Create quorum queue customers
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- /usr/local/bin/rabbitmqadmin declare queue name=customers queue_type=quorum durable=true -u {{ rabbitmq_default_user }} -p {{ rabbitmq_default_pass }}
+  delegate_to: "{{ proxmox_node }}"
+  run_once: true
+  register: queue_create
+  failed_when: false
+  changed_when: "'already exists' not in queue_create.stderr"
+  no_log: true
+
+# Queue User erstellen
+- name: Create queue user
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- rabbitmqctl add_user {{rabbitmq_queue_user}} {{rabbitmq_queue_pass}}
+  delegate_to: "{{ proxmox_node }}"
+  run_once: true
+  register: queue_user_create
+  failed_when: false
+  changed_when: queue_user_create.rc == 0
+  no_log: true
+
+# User Permissions setzen
+- name: Set queue user permissions
+  ansible.builtin.shell: |
+    pct exec {{ rabbitmq_vmid }} -- rabbitmqctl set_permissions -p {{ rabbitmq_vhost }} {{ rabbitmq_queue_user }} '^customers$' '^(amq\.default|customers)$' '^customers$'
+  delegate_to: "{{ proxmox_node }}"
+  run_once: true
+  changed_when: true

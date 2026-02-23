@@ -1,0 +1,9 @@
+version: "3.9"
+
+rabbitconsumer:
+  build:
+    context: ./rabbitconsumer/consumer
+  working_dir: /app
+  command: npm run start
+  volumes:
+    - ./rabbitconsumer/consumer:/app

@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+
+name="pve_exporter"
+description="Prometheus PVE Exporter"
+
+command="/usr/bin/pve_exporter"
+command_args="--config.file /etc/pve_exporter/pve.yml --web.listen-address 0.0.0.0:{{ pve_exporter_port }}"
+command_user="pve_exporter"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/pve_exporter.log"
+error_log="/var/log/pve_exporter.err"
+
+depend() {
+    need net
+    after firewall
+}
+
+start_pre() {
+    checkpath -f -o pve_exporter:pve_exporter -m 0644 /var/log/pve_exporter.log
+    checkpath -f -o pve_exporter:pve_exporter -m 0644 /var/log/pve_exporter.err
+}

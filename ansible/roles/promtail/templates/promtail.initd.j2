@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+
+name="promtail"
+description="Promtail log collector for Loki"
+
+command="/usr/local/bin/promtail"
+command_args="-config.file=/etc/promtail/promtail.yml"
+command_background="yes"
+command_user="root"
+
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/promtail.log"
+error_log="/var/log/promtail.err"
+
+depend() {
+    need net
+    after firewall
+}
+
+start_pre() {
+    checkpath -d -o root:root -m 0755 /var/lib/promtail
+}

@@ -1,0 +1,56 @@
+global:
+  scrape_interval: {{ prometheus_scrape_interval }}
+  evaluation_interval: {{ prometheus_scrape_interval }}
+
+alerting:
+  alertmanagers: []
+
+rule_files: []
+
+scrape_configs:
+  # Prometheus self-monitoring
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:{{ prometheus_port }}"]
+
+  # Node Exporter on Proxmox hosts
+  - job_name: "node"
+    static_configs:
+      - targets:
+{% for host in groups['proxmox_cluster'] %}
+          - "{{ hostvars[host].ansible_host }}:9100"
+{% endfor %}
+        labels:
+          env: "proxmox"
+
+  # PVE Exporter - Proxmox API metrics (VMs, LXC containers)
+  # Only scrape one node - the API returns cluster-wide data
+  - job_name: "pve"
+    static_configs:
+      - targets:
+          - "192.168.10.1"
+    metrics_path: /pve
+    params:
+      module: [default]
+      cluster: ['1']
+      node: ['1']
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: localhost:{{ pve_exporter_port }}
+
+{% for job in prometheus_targets %}
+  - job_name: "{{ job.job_name }}"
+{% if job.metrics_path is defined %}
+    metrics_path: "{{ job.metrics_path }}"
+{% endif %}
+    static_configs:
+      - targets:
+{% for target in job.targets %}
+          - "{{ target }}"
+{% endfor %}
+
+{% endfor %}

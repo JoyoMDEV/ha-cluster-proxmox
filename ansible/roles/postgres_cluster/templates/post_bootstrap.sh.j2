@@ -1,0 +1,37 @@
+#!/bin/sh
+set -e
+
+# Wait for PostgreSQL to be ready
+sleep 2
+
+# Create admin user
+psql -U postgres -d postgres -c "CREATE USER admin WITH PASSWORD '{{ postgres_cluster_admin_password }}' CREATEROLE CREATEDB;"
+
+# Create haproxy user for health checks (no password)
+psql -U postgres -d postgres -c "CREATE USER haproxy WITH LOGIN;"
+
+# Create replicator user (should already exist from Patroni, but ensure it)
+psql -U postgres -d postgres -c "DO \$\$ BEGIN IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'replicator') THEN CREATE USER replicator WITH REPLICATION PASSWORD '{{ postgres_cluster_replication_password }}'; END IF; END \$\$;"
+
+# Create application database
+psql -U postgres -d postgres -c "CREATE DATABASE appdb OWNER admin;"
+
+# Create the application schema
+psql -U postgres -d appdb << 'EOSQL'
+-- User table for the RabbitMQ consumer worker
+CREATE TABLE IF NOT EXISTS "User" (
+    "id" SERIAL NOT NULL,
+    "name" TEXT NOT NULL,
+    "email" TEXT NOT NULL,
+    "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT "User_pkey" PRIMARY KEY ("id")
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS "User_email_key" ON "User"("email");
+
+-- Grant permissions to admin user
+GRANT ALL PRIVILEGES ON ALL TABLES IN SCHEMA public TO admin;
+GRANT ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public TO admin;
+EOSQL
+
+echo "Post-bootstrap completed successfully - schema initialized"

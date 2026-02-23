@@ -1,0 +1,41 @@
+# SSH Config für Proxmox Cluster
+# Kopiere diese Datei nach ~/.ssh/config (oder füge den Inhalt hinzu)
+
+# Proxmox Node 1 (Master)
+Host pve1
+    HostName 192.168.1.11
+    User root
+    IdentityFile ~/.ssh/id_rsa
+    StrictHostKeyChecking no
+    UserKnownHostsFile=/dev/null
+
+# Proxmox Node 2
+Host pve2
+    HostName 192.168.1.12
+    User root
+    IdentityFile ~/.ssh/id_rsa
+    StrictHostKeyChecking no
+    UserKnownHostsFile=/dev/null
+
+# Proxmox Node 3
+Host pve3
+    HostName 192.168.1.13
+    User root
+    IdentityFile ~/.ssh/id_rsa
+    StrictHostKeyChecking no
+    UserKnownHostsFile=/dev/null
+
+# Globale Einstellungen für alle Proxmox-Hosts
+Host pve*
+    ServerAliveInterval 60
+    ServerAliveCountMax 3
+    TCPKeepAlive yes
+    Compression yes
+    
+# VERWENDUNG:
+# Nach dem Kopieren in ~/.ssh/config kannst du einfach verbinden mit:
+#   ssh pve1
+#   ssh pve2
+#   ssh pve3
+# 
+# Statt der vollen IP-Adressen!

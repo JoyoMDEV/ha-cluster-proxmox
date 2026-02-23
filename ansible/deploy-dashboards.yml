@@ -1,0 +1,503 @@
+---
+# Deploy Observability Dashboards
+# Usage: ansible-playbook -i inventory/inventory.ini deploy-dashboards.yml
+
+- name: Deploy Observability Dashboards
+  hosts: localhost
+  gather_facts: false
+  vars:
+    monitoring_vmid: 200
+    monitoring_node: "pve2"
+    grafana_provisioning_dir: "/etc/grafana/provisioning"
+    grafana_dashboards_dir: "/var/lib/monitoring/grafana/dashboards"
+
+  tasks:
+    # --------------------------------------------------
+    # Update Datasources with explicit UIDs
+    # --------------------------------------------------
+    
+    - name: Create datasources.yml locally
+      ansible.builtin.copy:
+        dest: /tmp/datasources.yml
+        content: |
+          apiVersion: 1
+          datasources:
+            - name: Prometheus
+              type: prometheus
+              uid: prometheus
+              access: proxy
+              url: http://localhost:9090
+              isDefault: true
+              editable: true
+              jsonData:
+                timeInterval: "15s"
+                exemplarTraceIdDestinations:
+                  - name: traceID
+                    datasourceUid: tempo
+
+            - name: Loki
+              type: loki
+              uid: loki
+              access: proxy
+              url: http://localhost:3100
+              editable: true
+              jsonData:
+                derivedFields:
+                  - datasourceUid: tempo
+                    matcherRegex: 'traceId":"([a-f0-9]+)"'
+                    name: TraceID
+                    url: '$${__value.raw}'
+
+            - name: Tempo
+              type: tempo
+              uid: tempo
+              access: proxy
+              url: http://localhost:3200
+              editable: true
+              jsonData:
+                httpMethod: GET
+                tracesToLogs:
+                  datasourceUid: loki
+                  tags: ['service']
+                  mappedTags: [{ key: 'service.name', value: 'service' }]
+                  mapTagNamesEnabled: true
+                  spanStartTimeShift: '-1h'
+                  spanEndTimeShift: '1h'
+                  filterByTraceID: true
+                  filterBySpanID: false
+                tracesToMetrics:
+                  datasourceUid: prometheus
+                  tags: [{ key: 'service.name', value: 'service' }]
+                  queries:
+                    - name: 'Request rate'
+                      query: 'sum(rate(traces_spanmetrics_calls_total{$$__tags}[5m]))'
+                    - name: 'Error rate'
+                      query: 'sum(rate(traces_spanmetrics_calls_total{$$__tags, status_code="STATUS_CODE_ERROR"}[5m]))'
+                serviceMap:
+                  datasourceUid: prometheus
+                nodeGraph:
+                  enabled: true
+                lokiSearch:
+                  datasourceUid: loki
+      delegate_to: localhost
+
+    - name: Copy datasources.yml to Proxmox host
+      ansible.builtin.copy:
+        src: /tmp/datasources.yml
+        dest: /tmp/datasources.yml
+      delegate_to: "{{ monitoring_node }}"
+
+    - name: Push datasources.yml into container
+      ansible.builtin.shell: |
+        pct push {{ monitoring_vmid }} /tmp/datasources.yml {{ grafana_provisioning_dir }}/datasources/datasources.yml
+      delegate_to: "{{ monitoring_node }}"
+
+    # --------------------------------------------------
+    # Deploy Application Logs Dashboard (FIXED for all services)
+    # --------------------------------------------------
+
+    - name: Create application-logs.json locally
+      ansible.builtin.copy:
+        dest: /tmp/application-logs.json
+        content: !unsafe |
+          {
+            "title": "Application Logs",
+            "uid": "loki-logs",
+            "tags": ["loki", "logs"],
+            "timezone": "browser",
+            "refresh": "10s",
+            "schemaVersion": 38,
+            "templating": {
+              "list": [
+                {
+                  "name": "job",
+                  "type": "query",
+                  "label": "Service/Job",
+                  "datasource": {"type": "loki", "uid": "loki"},
+                  "query": "label_values(job)",
+                  "multi": true,
+                  "includeAll": true,
+                  "refresh": 2
+                },
+                {
+                  "name": "host",
+                  "type": "query",
+                  "datasource": {"type": "loki", "uid": "loki"},
+                  "query": "label_values(host)",
+                  "multi": true,
+                  "includeAll": true,
+                  "refresh": 2
+                },
+                {
+                  "name": "level",
+                  "type": "query",
+                  "datasource": {"type": "loki", "uid": "loki"},
+                  "query": "label_values(level)",
+                  "multi": true,
+                  "includeAll": true,
+                  "refresh": 2
+                }
+              ]
+            },
+            "panels": [
+              {
+                "id": 1,
+                "title": "Log Volume by Job",
+                "type": "timeseries",
+                "gridPos": {"h": 6, "w": 16, "x": 0, "y": 0},
+                "datasource": {"type": "loki", "uid": "loki"},
+                "targets": [{
+                  "expr": "sum by (job) (count_over_time({job=~\"$job\", host=~\"$host\"} [$__interval]))",
+                  "legendFormat": "{{job}}"
+                }],
+                "fieldConfig": {
+                  "defaults": {
+                    "custom": {"drawStyle": "bars", "fillOpacity": 50, "stacking": {"mode": "normal"}},
+                    "color": {"mode": "palette-classic"}
+                  }
+                }
+              },
+              {
+                "id": 2,
+                "title": "Log Level Distribution",
+                "type": "piechart",
+                "gridPos": {"h": 6, "w": 8, "x": 16, "y": 0},
+                "datasource": {"type": "loki", "uid": "loki"},
+                "targets": [{
+                  "expr": "sum by (level) (count_over_time({job=~\"$job\", level=~\".+\"} [$__range]))",
+                  "legendFormat": "{{level}}"
+                }],
+                "fieldConfig": {
+                  "overrides": [
+                    {"matcher": {"id": "byName", "options": "error"}, "properties": [{"id": "color", "value": {"fixedColor": "red", "mode": "fixed"}}]},
+                    {"matcher": {"id": "byName", "options": "warning"}, "properties": [{"id": "color", "value": {"fixedColor": "orange", "mode": "fixed"}}]},
+                    {"matcher": {"id": "byName", "options": "warn"}, "properties": [{"id": "color", "value": {"fixedColor": "yellow", "mode": "fixed"}}]},
+                    {"matcher": {"id": "byName", "options": "info"}, "properties": [{"id": "color", "value": {"fixedColor": "green", "mode": "fixed"}}]},
+                    {"matcher": {"id": "byName", "options": "debug"}, "properties": [{"id": "color", "value": {"fixedColor": "blue", "mode": "fixed"}}]}
+                  ]
+                }
+              },
+              {
+                "id": 3,
+                "title": "Logs by Host",
+                "type": "piechart",
+                "gridPos": {"h": 5, "w": 8, "x": 0, "y": 6},
+                "datasource": {"type": "loki", "uid": "loki"},
+                "targets": [{
+                  "expr": "sum by (host) (count_over_time({job=~\"$job\", host=~\"$host\"} [$__range]))",
+                  "legendFormat": "{{host}}"
+                }]
+              },
+              {
+                "id": 4,
+                "title": "Total Errors",
+                "type": "stat",
+                "gridPos": {"h": 5, "w": 8, "x": 8, "y": 6},
+                "datasource": {"type": "loki", "uid": "loki"},
+                "targets": [{
+                  "expr": "sum(count_over_time({job=~\"$job\", level=~\"error|ERROR\"} [$__range]))"
+                }],
+                "fieldConfig": {"defaults": {"thresholds": {"steps": [{"color": "green", "value": null}, {"color": "yellow", "value": 1}, {"color": "red", "value": 10}]}}}
+              },
+              {
+                "id": 5,
+                "title": "Total Logs",
+                "type": "stat",
+                "gridPos": {"h": 5, "w": 8, "x": 16, "y": 6},
+                "datasource": {"type": "loki", "uid": "loki"},
+                "targets": [{
+                  "expr": "sum(count_over_time({job=~\"$job\", host=~\"$host\"} [$__range]))"
+                }]
+              },
+              {
+                "id": 6,
+                "title": "Application Logs",
+                "type": "logs",
+                "gridPos": {"h": 16, "w": 24, "x": 0, "y": 11},
+                "datasource": {"type": "loki", "uid": "loki"},
+                "targets": [{
+                  "expr": "{job=~\"$job\", host=~\"$host\"} | level=~\"$level\" or level=\"\""
+                }],
+                "options": {
+                  "showTime": true,
+                  "showLabels": true,
+                  "showCommonLabels": false,
+                  "wrapLogMessage": true,
+                  "prettifyLogMessage": true,
+                  "enableLogDetails": true,
+                  "dedupStrategy": "none",
+                  "sortOrder": "Descending"
+                }
+              }
+            ],
+            "time": {"from": "now-1h", "to": "now"}
+          }
+      delegate_to: localhost
+
+    - name: Copy application-logs.json to Proxmox host
+      ansible.builtin.copy:
+        src: /tmp/application-logs.json
+        dest: /tmp/application-logs.json
+      delegate_to: "{{ monitoring_node }}"
+
+    - name: Push application-logs.json into container
+      ansible.builtin.shell: |
+        pct push {{ monitoring_vmid }} /tmp/application-logs.json {{ grafana_dashboards_dir }}/application-logs.json
+      delegate_to: "{{ monitoring_node }}"
+
+    # --------------------------------------------------
+    # Deploy Distributed Traces Dashboard
+    # --------------------------------------------------
+
+    - name: Create distributed-traces.json locally
+      ansible.builtin.copy:
+        dest: /tmp/distributed-traces.json
+        content: !unsafe |
+          {
+            "title": "Distributed Traces",
+            "uid": "tempo-traces",
+            "tags": ["tempo", "traces"],
+            "timezone": "browser",
+            "refresh": "30s",
+            "schemaVersion": 38,
+            "templating": {
+              "list": [
+                {
+                  "name": "service",
+                  "type": "query",
+                  "datasource": {"type": "prometheus", "uid": "prometheus"},
+                  "query": "label_values(traces_spanmetrics_calls_total, service_name)",
+                  "multi": true,
+                  "includeAll": true,
+                  "refresh": 2
+                },
+                {
+                  "name": "min_duration",
+                  "type": "custom",
+                  "query": "0ms,10ms,50ms,100ms,500ms,1s",
+                  "current": {"text": "0ms", "value": "0ms"}
+                }
+              ]
+            },
+            "panels": [
+              {
+                "id": 1,
+                "title": "Request Rate by Service",
+                "type": "timeseries",
+                "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "targets": [{
+                  "expr": "sum by (service_name) (rate(traces_spanmetrics_calls_total{service_name=~\"$service\"}[5m]))",
+                  "legendFormat": "{{service_name}}"
+                }],
+                "fieldConfig": {"defaults": {"unit": "reqps"}}
+              },
+              {
+                "id": 2,
+                "title": "Latency p95 by Service",
+                "type": "timeseries",
+                "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "targets": [{
+                  "expr": "histogram_quantile(0.95, sum by (service_name, le) (rate(traces_spanmetrics_latency_bucket{service_name=~\"$service\"}[5m])))",
+                  "legendFormat": "{{service_name}} p95"
+                }],
+                "fieldConfig": {"defaults": {"unit": "ms"}}
+              },
+              {
+                "id": 3,
+                "title": "Error Rate by Service",
+                "type": "timeseries",
+                "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+                "datasource": {"type": "prometheus", "uid": "prometheus"},
+                "targets": [{
+                  "expr": "sum by (service_name) (rate(traces_spanmetrics_calls_total{service_name=~\"$service\", status_code=\"STATUS_CODE_ERROR\"}[5m])) / sum by (service_name) (rate(traces_spanmetrics_calls_total{service_name=~\"$service\"}[5m]))",
+                  "legendFormat": "{{service_name}}"
+                }],
+                "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1, "thresholds": {"steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.05}]}}}
+              },
+              {
+                "id": 4,
+                "title": "Service Map",
+                "type": "nodeGraph",
+                "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+                "datasource": {"type": "tempo", "uid": "tempo"},
+                "targets": [{
+                  "queryType": "serviceMap"
+                }]
+              },
+              {
+                "id": 5,
+                "title": "Recent Traces",
+                "type": "table",
+                "gridPos": {"h": 12, "w": 24, "x": 0, "y": 16},
+                "datasource": {"type": "tempo", "uid": "tempo"},
+                "targets": [{
+                  "query": "{resource.service.name=~\"$service\"} && duration > $min_duration",
+                  "queryType": "traceqlSearch",
+                  "limit": 50,
+                  "tableType": "traces"
+                }]
+              }
+            ],
+            "time": {"from": "now-1h", "to": "now"}
+          }
+      delegate_to: localhost
+
+    - name: Copy distributed-traces.json to Proxmox host
+      ansible.builtin.copy:
+        src: /tmp/distributed-traces.json
+        dest: /tmp/distributed-traces.json
+      delegate_to: "{{ monitoring_node }}"
+
+    - name: Push distributed-traces.json into container
+      ansible.builtin.shell: |
+        pct push {{ monitoring_vmid }} /tmp/distributed-traces.json {{ grafana_dashboards_dir }}/distributed-traces.json
+      delegate_to: "{{ monitoring_node }}"
+
+    # --------------------------------------------------
+    # Deploy Correlation Dashboard
+    # --------------------------------------------------
+
+    - name: Create correlation-dashboard.json locally
+      ansible.builtin.copy:
+        dest: /tmp/correlation-dashboard.json
+        content: !unsafe |
+          {
+            "title": "Trace Correlation",
+            "uid": "correlation",
+            "tags": ["correlation", "traces", "logs", "metrics"],
+            "timezone": "browser",
+            "refresh": "",
+            "schemaVersion": 38,
+            "templating": {
+              "list": [
+                {
+                  "name": "traceId",
+                  "type": "textbox",
+                  "label": "Trace ID",
+                  "current": {"text": "", "value": ""}
+                },
+                {
+                  "name": "job",
+                  "type": "query",
+                  "label": "Service/Job",
+                  "datasource": {"type": "loki", "uid": "loki"},
+                  "query": "label_values(job)",
+                  "multi": false,
+                  "includeAll": false,
+                  "refresh": 2,
+                  "current": {"text": "webapp", "value": "webapp"}
+                }
+              ]
+            },
+            "panels": [
+              {
+                "id": 1,
+                "title": "How to Use This Dashboard",
+                "type": "text",
+                "gridPos": {"h": 6, "w": 24, "x": 0, "y": 0},
+                "options": {
+                  "mode": "markdown",
+                  "content": "# Trace Correlation Dashboard\n\n## Workflow\n\n1. **From Traces Dashboard**: Copy a Trace ID from the \"Recent Traces\" table\n2. **Paste above**: Enter the Trace ID in the `traceId` variable field at the top\n3. **View correlated data**: \n   - **Trace Details**: Full distributed trace with all spans\n   - **Correlated Logs**: All log entries that share this Trace ID\n\n## Quick Links\n- [Traces Dashboard](/d/tempo-traces) - Find traces by service and duration\n- [Logs Dashboard](/d/loki-logs) - Search all logs by service/host/level\n\n## Tip\nIn the Logs Dashboard, click on a `traceId` value in the log details to automatically navigate here!"
+                }
+              },
+              {
+                "id": 2,
+                "title": "Trace Details",
+                "type": "traces",
+                "gridPos": {"h": 14, "w": 24, "x": 0, "y": 6},
+                "datasource": {"type": "tempo", "uid": "tempo"},
+                "targets": [{
+                  "query": "$traceId",
+                  "queryType": "traceql"
+                }]
+              },
+              {
+                "id": 3,
+                "title": "Correlated Logs (by TraceID)",
+                "type": "logs",
+                "gridPos": {"h": 12, "w": 24, "x": 0, "y": 20},
+                "datasource": {"type": "loki", "uid": "loki"},
+                "targets": [{
+                  "expr": "{traceId=\"$traceId\"}"
+                }],
+                "options": {
+                  "showTime": true,
+                  "showLabels": true,
+                  "wrapLogMessage": true,
+                  "prettifyLogMessage": true,
+                  "enableLogDetails": true,
+                  "sortOrder": "Ascending"
+                }
+              }
+            ],
+            "time": {"from": "now-1h", "to": "now"}
+          }
+      delegate_to: localhost
+
+    - name: Copy correlation-dashboard.json to Proxmox host
+      ansible.builtin.copy:
+        src: /tmp/correlation-dashboard.json
+        dest: /tmp/correlation-dashboard.json
+      delegate_to: "{{ monitoring_node }}"
+
+    - name: Push correlation-dashboard.json into container
+      ansible.builtin.shell: |
+        pct push {{ monitoring_vmid }} /tmp/correlation-dashboard.json {{ grafana_dashboards_dir }}/correlation-dashboard.json
+      delegate_to: "{{ monitoring_node }}"
+
+    # --------------------------------------------------
+    # Restart Grafana
+    # --------------------------------------------------
+
+    - name: Restart Grafana to apply changes
+      ansible.builtin.shell: |
+        pct exec {{ monitoring_vmid }} -- rc-service grafana restart
+      delegate_to: "{{ monitoring_node }}"
+
+    - name: Wait for Grafana to be ready
+      ansible.builtin.pause:
+        seconds: 5
+
+    - name: Verify Grafana is running
+      ansible.builtin.shell: |
+        pct exec {{ monitoring_vmid }} -- rc-service grafana status
+      delegate_to: "{{ monitoring_node }}"
+      register: grafana_status
+
+    - name: Show status
+      ansible.builtin.debug:
+        msg: |
+          Grafana Status: {{ grafana_status.stdout }}
+          
+          Dashboards deployed:
+          - Application Logs: http://192.168.110.100:3000/d/loki-logs
+          - Distributed Traces: http://192.168.110.100:3000/d/tempo-traces
+          - Trace Correlation: http://192.168.110.100:3000/d/correlation
+
+    # --------------------------------------------------
+    # Cleanup
+    # --------------------------------------------------
+
+    - name: Cleanup temp files on localhost
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      delegate_to: localhost
+      loop:
+        - /tmp/datasources.yml
+        - /tmp/application-logs.json
+        - /tmp/distributed-traces.json
+        - /tmp/correlation-dashboard.json
+
+    - name: Cleanup temp files on Proxmox host
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      delegate_to: "{{ monitoring_node }}"
+      loop:
+        - /tmp/datasources.yml
+        - /tmp/application-logs.json
+        - /tmp/distributed-traces.json
+        - /tmp/correlation-dashboard.json

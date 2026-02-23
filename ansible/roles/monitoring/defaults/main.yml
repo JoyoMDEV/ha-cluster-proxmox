@@ -1,0 +1,69 @@
+---
+# Monitoring LXC Container Settings
+monitoring_vmid: 200
+monitoring_hostname: "mon-1"
+monitoring_node: "pve2"
+monitoring_ip: "192.168.110.100"
+monitoring_gateway: "{{ default_gateway }}"
+monitoring_cores: 2
+monitoring_memory: 4096
+monitoring_storage: "local-zfs"
+
+# Service Ports
+prometheus_port: 9090
+grafana_port: 3000
+loki_port: 3100
+tempo_port: 3200
+tempo_otlp_grpc_port: 4317
+tempo_otlp_http_port: 4318
+pve_exporter_port: 9221
+
+# Data directories
+monitoring_data_dir: "/var/lib/monitoring"
+prometheus_data_dir: "{{ monitoring_data_dir }}/prometheus"
+grafana_data_dir: "{{ monitoring_data_dir }}/grafana"
+loki_data_dir: "{{ monitoring_data_dir }}/loki"
+tempo_data_dir: "{{ monitoring_data_dir }}/tempo"
+
+# Retention
+prometheus_retention: "15d"
+loki_retention: "168h"  # 7 days
+tempo_retention: "72h"  # 3 days
+
+# Grafana
+grafana_admin_user: "admin"
+grafana_admin_password: "{{ default_password }}"
+
+# Scrape targets - these will be auto-discovered from inventory
+prometheus_scrape_interval: "15s"
+
+# Target endpoints to scrape
+prometheus_targets:
+  # Patroni/PostgreSQL - REST API metrics
+  - job_name: "patroni"
+    targets:
+      - "192.168.110.61:8008"
+      - "192.168.110.62:8008"
+      - "192.168.110.63:8008"
+    metrics_path: "/metrics"
+  
+  # RabbitMQ - Prometheus plugin
+  - job_name: "rabbitmq"
+    targets:
+      - "192.168.110.41:15692"
+      - "192.168.110.42:15692"
+      - "192.168.110.43:15692"
+    metrics_path: "/metrics"
+  
+  # HAProxy - internal LB stats
+  - job_name: "haproxy"
+    targets:
+      - "192.168.110.21:8404"
+    metrics_path: "/stats;csv"
+
+  # Node exporters (optional, if installed on hosts)
+  # - job_name: "nodes"
+  #   targets:
+  #     - "192.168.10.1:9100"
+  #     - "192.168.10.2:9100"
+  #     - "192.168.10.3:9100"

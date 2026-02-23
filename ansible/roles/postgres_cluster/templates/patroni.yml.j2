@@ -1,0 +1,60 @@
+scope: {{ postgres_cluster_scope }}
+name: {{ node_name }}
+
+restapi:
+  listen: {{ node_ip }}:8008
+  connect_address: {{ node_ip }}:8008
+
+etcd:
+  hosts: {% for node in postgres_cluster_nodes %}{{ node.ip }}:2379{% if not loop.last %},{% endif %}{% endfor %}
+
+bootstrap:
+  dcs:
+    ttl: 30
+    loop_wait: 10
+    retry_timeout: 10
+    maximum_lag_on_failover: 1048576
+    postgresql:
+      use_pg_rewind: true
+      use_slots: true
+      parameters:
+        wal_level: replica
+        hot_standby: "on"
+        max_wal_senders: 10
+        max_replication_slots: 10
+        wal_keep_size: 1GB
+
+  initdb:
+    - encoding: UTF8
+    - data-checksums
+
+  pg_hba:
+    - host replication replicator 192.168.110.0/24 md5
+    - host all all 192.168.110.0/24 md5
+    - host all all 127.0.0.1/32 md5
+    - host all all 0.0.0.0/0 md5
+
+  post_bootstrap: /etc/patroni/post_bootstrap.sh
+
+postgresql:
+  listen: {{ node_ip }}:5432
+  connect_address: {{ node_ip }}:5432
+  data_dir: /var/lib/postgresql/data
+  bin_dir: /usr/libexec/postgresql16
+  pgpass: /tmp/pgpass
+  authentication:
+    superuser:
+      username: postgres
+      password: "{{ postgres_cluster_superuser_password }}"
+    replication:
+      username: replicator
+      password: "{{ postgres_cluster_replication_password }}"
+  parameters:
+    unix_socket_directories: '/run/postgresql'
+
+tags:
+  nofailover: false
+  noloadbalance: false
+  clonefrom: false
+  nosync: false
+  

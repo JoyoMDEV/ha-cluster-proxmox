@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+
+name="tempo"
+description="Grafana Tempo distributed tracing backend"
+
+command="/usr/local/bin/tempo"
+command_args="-config.file=/etc/tempo/tempo.yml"
+command_user="tempo"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/tempo.log"
+error_log="/var/log/tempo.err"
+
+depend() {
+    need net
+    after firewall prometheus
+}
+
+start_pre() {
+    checkpath -d -o tempo:tempo -m 0755 {{ tempo_data_dir }}
+    checkpath -d -o tempo:tempo -m 0755 {{ tempo_data_dir }}/wal
+    checkpath -d -o tempo:tempo -m 0755 {{ tempo_data_dir }}/blocks
+    checkpath -d -o tempo:tempo -m 0755 {{ tempo_data_dir }}/generator
+    checkpath -d -o tempo:tempo -m 0755 {{ tempo_data_dir }}/generator/wal
+    checkpath -f -o tempo:tempo -m 0644 /var/log/tempo.log
+    checkpath -f -o tempo:tempo -m 0644 /var/log/tempo.err
+}

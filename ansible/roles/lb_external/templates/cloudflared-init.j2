@@ -1,0 +1,12 @@
+#!/sbin/openrc-run
+
+name="cloudflared"
+command="/usr/bin/cloudflared"
+command_args="tunnel --no-autoupdate run --token {{ lb_external_cloudflared_token }}"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+
+depend() {
+    need net
+    after firewall
+}

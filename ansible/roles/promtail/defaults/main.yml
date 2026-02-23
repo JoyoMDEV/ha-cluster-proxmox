@@ -1,0 +1,45 @@
+---
+# Promtail Configuration
+promtail_version: "3.2.1"
+promtail_user: "promtail"
+
+# Loki endpoint
+promtail_loki_url: "http://{{ monitoring_ip | default('192.168.110.100') }}:{{ loki_port | default('3100') }}"
+# Promtail server settings
+promtail_http_port: 9080
+promtail_grpc_port: 0
+
+# Position file for tracking log progress
+promtail_positions_file: "/var/lib/promtail/positions.yaml"
+
+# Log paths per service type (used dynamically based on host group)
+promtail_log_paths:
+  webapp:
+    - path: "/var/log/webapp.log"
+      job: "webapp"
+    - path: "/var/log/webapp.err"
+      job: "webapp-error"
+  worker:
+    - path: "/var/log/worker.log"
+      job: "worker"
+    - path: "/var/log/worker.err"
+      job: "worker-error"
+  rabbitmq:
+    - path: "/var/log/rabbitmq/*.log"
+      job: "rabbitmq"
+  postgres:
+    - path: "/var/log/postgresql/*.log"
+      job: "postgresql"
+    - path: "/var/log/patroni/*.log"
+      job: "patroni"
+  caddy:
+    - path: "/var/log/caddy/*.log"
+      job: "caddy"
+  haproxy:
+    - path: "/var/log/haproxy.log"
+      job: "haproxy"
+
+# Labels added to all logs from this host
+promtail_external_labels:
+  cluster: "proxmox-lab"
+  environment: "production"

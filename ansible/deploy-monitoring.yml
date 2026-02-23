@@ -1,0 +1,6 @@
+---
+- name: Deploy Monitoring Stack (Prometheus, Grafana, Loki, Tempo)
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - monitoring

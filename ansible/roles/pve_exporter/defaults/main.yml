@@ -1,0 +1,17 @@
+---
+pve_exporter_version: "3.4.5"
+pve_exporter_port: 9221
+
+# Proxmox API connection - uses existing credentials from group_vars
+pve_exporter_targets:
+  - host: "192.168.10.1"
+    name: "pve1"
+  - host: "192.168.10.2"
+    name: "pve2"
+  - host: "192.168.10.3"
+    name: "pve3"
+
+# API user - reuse ansible credentials
+pve_exporter_user: "{{ proxmox_api_user }}"
+pve_exporter_token_name: "{{ proxmox_api_token_id }}"
+pve_exporter_token_value: "{{ proxmox_api_token_secret }}"

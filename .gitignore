@@ -1,0 +1,223 @@
+# ==================================
+# Ansible Specific
+# ==================================
+*.retry
+ansible.log
+ansible/inventory/hosts.yml
+ansible/inventory/group_vars/vault.yml
+.vault_pass
+.vault_password
+.ansible/
+vault_*.yml
+
+# Ansible Galaxy
+ansible/roles/external/
+ansible/collections/
+
+# ==================================
+# Python
+# ==================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environment
+venv/
+ENV/
+env/
+.venv
+virtualenv/
+.env
+
+# ==================================
+# IDEs and Editors
+# ==================================
+# VSCode
+.vscode/
+*.code-workspace
+
+# PyCharm / IntelliJ IDEA
+.idea/
+*.iml
+*.iws
+*.ipr
+
+# Vim
+*.swp
+*.swo
+*~
+.*.swp
+.*.swo
+
+# Sublime Text
+*.sublime-project
+*.sublime-workspace
+
+# Emacs
+*~
+\#*\#
+.\#*
+
+# ==================================
+# Operating System
+# ==================================
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+
+# Linux
+.directory
+.Trash-*
+
+# ==================================
+# Secrets & Credentials
+# ==================================
+*secret*
+*password*
+*credential*
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+known_hosts
+
+# SSH
+.ssh/
+
+# ==================================
+# Logs & Temporary Files
+# ==================================
+*.log
+*.tmp
+*.temp
+*.bak
+*.backup
+*.old
+*.orig
+
+# Test Results
+test-results/
+test_output/
+*.xml
+coverage/
+.coverage
+htmlcov/
+.pytest_cache/
+.tox/
+
+# ==================================
+# Documentation Build
+# ==================================
+docs/_build/
+docs/.doctrees/
+site/
+
+# ==================================
+# Proxmox & Ceph Specific
+# ==================================
+# Backup files
+*.qcow2.backup
+*.vmdk.backup
+
+# Temporary VM configs
+/tmp/vm-configs/
+
+# ==================================
+# Monitoring & Metrics
+# ==================================
+# Prometheus data
+prometheus_data/
+grafana_data/
+
+# Collected metrics
+metrics/
+*.rrd
+
+# ==================================
+# Terraform (falls später genutzt)
+# ==================================
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
+
+# ==================================
+# Docker (falls genutzt)
+# ==================================
+docker-compose.override.yml
+.dockerignore
+
+# ==================================
+# Miscellaneous
+# ==================================
+# Compressed files (außer in docs/)
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.rar
+*.7z
+
+# Node modules (falls Frontend)
+node_modules/
+package-lock.json
+
+# Ignore private notes
+notes.txt
+TODO.txt
+private/
+
+# Ignore large binary files
+*.iso
+*.img
+
+# ==================================
+# Project Specific
+# ==================================
+# Local development files
+local/
+sandbox/
+
+# Generated configuration files
+generated_configs/
+
+# Downloaded dependencies
+downloads/
+
+# Cache directories
+.cache/
+cache/
+
+# Tunnel Skript
+tunnel.sh

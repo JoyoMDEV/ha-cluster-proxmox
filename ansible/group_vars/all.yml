@@ -1,0 +1,22 @@
+# ==============================================================================
+# Global Variables - Proxmox HA Cluster
+# ==============================================================================
+# Secrets are managed via Ansible Vault.
+# Copy group_vars/vault.yml.example to group_vars/vault.yml and fill in values,
+# then encrypt with: ansible-vault encrypt ansible/inventory/group_vars/vault.yml
+
+# Proxmox API Credentials (stored in vault)
+proxmox_api_host: "localhost:8006"
+proxmox_api_user: "ansible@pam"
+proxmox_api_token_id: "{{ vault_proxmox_api_token_id }}"
+proxmox_api_token_secret: "{{ vault_proxmox_api_token_secret }}"
+
+# Network Defaults
+default_gateway: "192.168.1.1"
+default_nameserver: "192.168.10.1"
+
+# Default password (stored in vault)
+default_password: "{{ vault_default_password }}"
+
+# RabbitMQ
+rabbitmq_erlang_cookie: "{{ vault_rabbitmq_erlang_cookie }}"

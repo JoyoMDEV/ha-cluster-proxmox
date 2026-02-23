@@ -1,0 +1,422 @@
+---
+# Deploy Full Observability Stack
+# Usage: ansible-playbook -i inventory/inventory.ini deploy-observability.yml
+#
+# This playbook deploys:
+# 1. Promtail log collectors on all services
+# 2. Configures logging for services that don't log to files
+#
+# Prerequisites:
+# - Monitoring stack already deployed (Prometheus, Loki, Tempo, Grafana)
+# - Services already running
+
+# --------------------------------------------------
+# Configure HAProxy Logging
+# --------------------------------------------------
+- name: Configure HAProxy Logging
+  hosts: localhost
+  gather_facts: false
+  vars:
+    lb_internal_vmid: 121
+    lb_internal_proxmox_host: "pve3"
+  tasks:
+    - name: Configure HAProxy to log to file
+      ansible.builtin.shell: |
+        pct exec {{ lb_internal_vmid }} -- sh -c '
+          # Create log directory
+          mkdir -p /var/log/haproxy
+          
+          # Check if logging already configured in haproxy.cfg
+          if ! grep -q "log /dev/log" /etc/haproxy/haproxy.cfg 2>/dev/null; then
+            echo "HAProxy logging config needs manual update"
+          fi
+          
+          # Install and configure rsyslog for HAProxy
+          apk add --no-cache rsyslog
+          
+          # Create rsyslog config for HAProxy
+          cat > /etc/rsyslog.d/haproxy.conf << "EOF"
+          $ModLoad imudp
+          $UDPServerAddress 127.0.0.1
+          $UDPServerRun 514
+          
+          local0.* /var/log/haproxy/haproxy.log
+          local1.* /var/log/haproxy/haproxy.log
+          EOF
+          
+          # Enable and start rsyslog
+          rc-update add rsyslog default 2>/dev/null || true
+          rc-service rsyslog start 2>/dev/null || rc-service rsyslog restart
+          
+          # Restart HAProxy to apply logging
+          rc-service haproxy restart
+        '
+      delegate_to: "{{ lb_internal_proxmox_host }}"
+      register: haproxy_logging
+      changed_when: true
+      failed_when: false
+
+# --------------------------------------------------
+# Configure Cloudflared Logging
+# --------------------------------------------------
+- name: Configure Cloudflared Logging
+  hosts: localhost
+  gather_facts: false
+  vars:
+    lb_external_vmid: 111
+    lb_external_proxmox_host: "pve1"
+  tasks:
+    - name: Update Cloudflared init script with logging
+      ansible.builtin.shell: |
+        pct exec {{ lb_external_vmid }} -- sh -c '
+          # Create log directory
+          mkdir -p /var/log/cloudflared
+          
+          # Update init script to log to file
+          cat > /etc/init.d/cloudflared << "EOF"
+          #!/sbin/openrc-run
+          
+          name="cloudflared"
+          command="/usr/bin/cloudflared"
+          command_args="tunnel --no-autoupdate run"
+          command_background="yes"
+          pidfile="/run/${RC_SVCNAME}.pid"
+          output_log="/var/log/cloudflared/cloudflared.log"
+          error_log="/var/log/cloudflared/cloudflared.log"
+          
+          depend() {
+              need net
+              after firewall
+          }
+          EOF
+          
+          chmod +x /etc/init.d/cloudflared
+          
+          # Restart cloudflared to apply
+          rc-service cloudflared restart 2>/dev/null || true
+        '
+      delegate_to: "{{ lb_external_proxmox_host }}"
+      register: cloudflared_logging
+      changed_when: true
+      failed_when: false
+
+# --------------------------------------------------
+# Deploy Promtail to Webapp containers
+# --------------------------------------------------
+- name: Deploy Promtail to Webapp containers
+  hosts: localhost
+  gather_facts: false
+  vars:
+    monitoring_ip: "192.168.110.100"
+    loki_port: 3100
+  tasks:
+    - name: Deploy Promtail to webapp-1
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 131
+        promtail_proxmox_node: "pve1"
+        promtail_hostname: "webapp-1"
+        promtail_service_name: "webapp"
+        promtail_scrape_configs:
+          - job: "webapp"
+            path: "/var/log/webapp.log"
+          - job: "webapp-error"
+            path: "/var/log/webapp.err"
+
+    - name: Deploy Promtail to webapp-2
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 132
+        promtail_proxmox_node: "pve2"
+        promtail_hostname: "webapp-2"
+        promtail_service_name: "webapp"
+        promtail_scrape_configs:
+          - job: "webapp"
+            path: "/var/log/webapp.log"
+          - job: "webapp-error"
+            path: "/var/log/webapp.err"
+
+# --------------------------------------------------
+# Deploy Promtail to Worker containers
+# --------------------------------------------------
+- name: Deploy Promtail to Worker containers
+  hosts: localhost
+  gather_facts: false
+  vars:
+    monitoring_ip: "192.168.110.100"
+    loki_port: 3100
+  tasks:
+    - name: Deploy Promtail to consumer-1
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 151
+        promtail_proxmox_node: "pve2"
+        promtail_hostname: "consumer-1"
+        promtail_service_name: "worker"
+        promtail_scrape_configs:
+          - job: "worker"
+            path: "/var/log/worker.log"
+          - job: "worker-error"
+            path: "/var/log/worker.err"
+
+    - name: Deploy Promtail to consumer-2
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 152
+        promtail_proxmox_node: "pve3"
+        promtail_hostname: "consumer-2"
+        promtail_service_name: "worker"
+        promtail_scrape_configs:
+          - job: "worker"
+            path: "/var/log/worker.log"
+          - job: "worker-error"
+            path: "/var/log/worker.err"
+
+# --------------------------------------------------
+# Deploy Promtail to RabbitMQ containers
+# --------------------------------------------------
+- name: Deploy Promtail to RabbitMQ containers
+  hosts: localhost
+  gather_facts: false
+  vars:
+    monitoring_ip: "192.168.110.100"
+    loki_port: 3100
+  tasks:
+    - name: Deploy Promtail to rabbitmq-1
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 141
+        promtail_proxmox_node: "pve1"
+        promtail_hostname: "rabbitmq-1"
+        promtail_service_name: "rabbitmq"
+        promtail_scrape_configs:
+          - job: "rabbitmq"
+            path: "/var/log/rabbitmq/*.log"
+            pipeline_stages:
+              - type: multiline
+                config:
+                  firstline: '^\d{4}-\d{2}-\d{2}'
+              - type: regex
+                config:
+                  expression: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+)[+-]\d{2}:\d{2} \[(?P<level>\w+)\]'
+              - type: labels
+                config:
+                  level: null
+
+    - name: Deploy Promtail to rabbitmq-2
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 142
+        promtail_proxmox_node: "pve2"
+        promtail_hostname: "rabbitmq-2"
+        promtail_service_name: "rabbitmq"
+        promtail_scrape_configs:
+          - job: "rabbitmq"
+            path: "/var/log/rabbitmq/*.log"
+            pipeline_stages:
+              - type: multiline
+                config:
+                  firstline: '^\d{4}-\d{2}-\d{2}'
+              - type: regex
+                config:
+                  expression: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+)[+-]\d{2}:\d{2} \[(?P<level>\w+)\]'
+              - type: labels
+                config:
+                  level: null
+
+    - name: Deploy Promtail to rabbitmq-3
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 143
+        promtail_proxmox_node: "pve3"
+        promtail_hostname: "rabbitmq-3"
+        promtail_service_name: "rabbitmq"
+        promtail_scrape_configs:
+          - job: "rabbitmq"
+            path: "/var/log/rabbitmq/*.log"
+            pipeline_stages:
+              - type: multiline
+                config:
+                  firstline: '^\d{4}-\d{2}-\d{2}'
+              - type: regex
+                config:
+                  expression: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d+)[+-]\d{2}:\d{2} \[(?P<level>\w+)\]'
+              - type: labels
+                config:
+                  level: null
+
+# --------------------------------------------------
+# Deploy Promtail to PostgreSQL/Patroni containers
+# --------------------------------------------------
+- name: Deploy Promtail to PostgreSQL/Patroni containers
+  hosts: localhost
+  gather_facts: false
+  vars:
+    monitoring_ip: "192.168.110.100"
+    loki_port: 3100
+  tasks:
+    - name: Deploy Promtail to db-1
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 161
+        promtail_proxmox_node: "pve1"
+        promtail_hostname: "postgres-1"
+        promtail_service_name: "postgres"
+        promtail_scrape_configs:
+          - job: "patroni"
+            path: "/var/log/patroni.log"
+            pipeline_stages:
+              - type: regex
+                config:
+                  expression: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+) (?P<level>\w+):'
+              - type: labels
+                config:
+                  level: null
+          - job: "etcd"
+            path: "/var/log/etcd/*.log"
+
+    - name: Deploy Promtail to db-2
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 162
+        promtail_proxmox_node: "pve2"
+        promtail_hostname: "postgres-2"
+        promtail_service_name: "postgres"
+        promtail_scrape_configs:
+          - job: "patroni"
+            path: "/var/log/patroni.log"
+            pipeline_stages:
+              - type: regex
+                config:
+                  expression: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+) (?P<level>\w+):'
+              - type: labels
+                config:
+                  level: null
+          - job: "etcd"
+            path: "/var/log/etcd/*.log"
+
+    - name: Deploy Promtail to db-3
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 163
+        promtail_proxmox_node: "pve3"
+        promtail_hostname: "postgres-3"
+        promtail_service_name: "postgres"
+        promtail_scrape_configs:
+          - job: "patroni"
+            path: "/var/log/patroni.log"
+            pipeline_stages:
+              - type: regex
+                config:
+                  expression: '^(?P<timestamp>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2},\d+) (?P<level>\w+):'
+              - type: labels
+                config:
+                  level: null
+          - job: "etcd"
+            path: "/var/log/etcd/*.log"
+
+# --------------------------------------------------
+# Deploy Promtail to Load Balancers
+# --------------------------------------------------
+- name: Deploy Promtail to Load Balancers
+  hosts: localhost
+  gather_facts: false
+  vars:
+    monitoring_ip: "192.168.110.100"
+    loki_port: 3100
+  tasks:
+    - name: Deploy Promtail to lb-ext-1 (Caddy + Cloudflared)
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 111
+        promtail_proxmox_node: "pve1"
+        promtail_hostname: "lb-ext-1"
+        promtail_service_name: "caddy"
+        promtail_scrape_configs:
+          - job: "caddy"
+            path: "/var/log/caddy/*.log"
+            pipeline_stages:
+              - type: json
+                config:
+                  expressions:
+                    timestamp: ts
+                    level: level
+                    msg: msg
+                    status: status
+              - type: labels
+                config:
+                  level: null
+                  status: null
+          - job: "cloudflared"
+            path: "/var/log/cloudflared/*.log"
+
+    - name: Deploy Promtail to lb-int-1 (HAProxy)
+      ansible.builtin.include_role:
+        name: promtail
+      vars:
+        promtail_vmid: 121
+        promtail_proxmox_node: "pve3"
+        promtail_hostname: "lb-int-1"
+        promtail_service_name: "haproxy"
+        promtail_scrape_configs:
+          - job: "haproxy"
+            path: "/var/log/haproxy/*.log"
+
+# --------------------------------------------------
+# Summary
+# --------------------------------------------------
+- name: Print Summary
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Display deployment summary
+      ansible.builtin.debug:
+        msg: |
+          ============================================
+          Observability Stack Deployed Successfully!
+          ============================================
+          
+          Components deployed:
+          ✓ Promtail on webapp-1, webapp-2
+          ✓ Promtail on consumer-1, consumer-2  
+          ✓ Promtail on rabbitmq-1, rabbitmq-2, rabbitmq-3
+          ✓ Promtail on postgres-1, postgres-2, postgres-3
+          ✓ Promtail on lb-ext-1 (Caddy + Cloudflared)
+          ✓ Promtail on lb-int-1 (HAProxy)
+          
+          Log sources configured:
+          - Webapp: /var/log/webapp.log, /var/log/webapp.err
+          - Worker: /var/log/worker.log, /var/log/worker.err
+          - RabbitMQ: /var/log/rabbitmq/*.log
+          - Patroni: /var/log/patroni.log
+          - Etcd: /var/log/etcd/*.log
+          - Caddy: /var/log/caddy/*.log
+          - Cloudflared: /var/log/cloudflared/*.log
+          - HAProxy: /var/log/haproxy/*.log
+          
+          Access Grafana:
+          - URL: http://192.168.110.100:3000
+          - Dashboards:
+            - Application Logs: /d/loki-logs
+            - Distributed Traces: /d/tempo-traces
+            - Trace Correlation: /d/correlation
+            - Proxmox Cluster: /d/proxmox-cluster
+          
+          Jobs available in Loki:
+          - webapp, webapp-error
+          - worker, worker-error
+          - rabbitmq
+          - patroni, etcd
+          - caddy, cloudflared
+          - haproxy

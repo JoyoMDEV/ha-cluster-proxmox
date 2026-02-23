@@ -1,0 +1,42 @@
+server:
+  http_listen_port: {{ tempo_port }}
+
+distributor:
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: 0.0.0.0:{{ tempo_otlp_grpc_port }}
+        http:
+          endpoint: 0.0.0.0:{{ tempo_otlp_http_port }}
+
+ingester:
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    block_retention: {{ tempo_retention }}
+
+metrics_generator:
+  registry:
+    external_labels:
+      source: tempo
+      cluster: proxmox-lab
+  storage:
+    path: {{ tempo_data_dir }}/generator/wal
+    remote_write:
+      - url: http://localhost:{{ prometheus_port }}/api/v1/write
+        send_exemplars: true
+
+storage:
+  trace:
+    backend: local
+    wal:
+      path: {{ tempo_data_dir }}/wal
+    local:
+      path: {{ tempo_data_dir }}/blocks
+
+overrides:
+  defaults:
+    metrics_generator:
+      processors: [service-graphs, span-metrics]

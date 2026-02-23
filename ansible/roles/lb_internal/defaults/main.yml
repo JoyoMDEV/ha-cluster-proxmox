@@ -1,0 +1,7 @@
+---
+# lb_external role defaults
+lb_internal_vmid: 121
+lb_internal_proxmox_host: "pve3"
+
+# Caddy config
+lb_internal_caddy_email: "admin@example.com"

@@ -1,0 +1,46 @@
+#!/sbin/openrc-run
+
+name="worker"
+description="RabbitMQ Consumer Worker"
+
+supervisor=supervise-daemon
+
+command="/usr/bin/node"
+{% if worker_otel_enabled | default(true) %}
+command_args="--require /app/tracing.js /app/consumer.js"
+{% else %}
+command_args="/app/consumer.js"
+{% endif %}
+
+command_user="root"
+directory="/app"
+
+pidfile="/run/${RC_SVCNAME}.pid"
+
+output_log="/var/log/worker.log"
+error_log="/var/log/worker.err"
+
+respawn_delay=5
+respawn_max=0   # unendlich neu starten
+
+# OpenTelemetry Configuration
+{% if worker_otel_enabled | default(true) %}
+export OTEL_SERVICE_NAME="worker-{{ item.hostname | default('worker') }}"
+export OTEL_EXPORTER_OTLP_ENDPOINT="{{ worker_otel_endpoint | default('http://192.168.110.100:4318') }}"
+export OTEL_EXPORTER_OTLP_PROTOCOL="http/protobuf"
+export OTEL_RESOURCE_ATTRIBUTES="service.namespace=proxmox-lab,deployment.environment=production,host.name={{ item.hostname | default('worker') }}"
+export OTEL_TRACES_SAMPLER="parentbased_traceidratio"
+export OTEL_TRACES_SAMPLER_ARG="{{ worker_otel_sample_rate | default('1.0') }}"
+export OTEL_LOG_LEVEL="{{ worker_otel_log_level | default('warn') }}"
+{% endif %}
+
+depend() {
+    need net
+    after firewall
+}
+
+start_pre() {
+    checkpath --directory --mode 0755 /run
+    checkpath --file --owner root:root --mode 0644 /var/log/worker.log
+    checkpath --file --owner root:root --mode 0644 /var/log/worker.err
+}

@@ -1,0 +1,22 @@
+#!/sbin/openrc-run
+
+name="etcd"
+description="Highly-available key-value store"
+
+command="/usr/bin/etcd"
+command_args="--config-file=/etc/etcd/etcd.conf.yml"
+command_user="etcd:etcd"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+
+output_log="/var/log/etcd/etcd.log"
+error_log="/var/log/etcd/etcd.log"
+
+depend() {
+    need net
+}
+
+start_pre() {
+    checkpath -d -m 0755 -o etcd:etcd /var/log/etcd
+    checkpath -d -m 0700 -o etcd:etcd /var/lib/etcd
+}

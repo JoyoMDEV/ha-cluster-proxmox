@@ -1,0 +1,21 @@
+[Unit]
+Description=Node Exporter
+Documentation=https://prometheus.io/docs/guides/node-exporter/
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User={{ node_exporter_user }}
+Group={{ node_exporter_user }}
+Type=simple
+ExecStart=/usr/local/bin/node_exporter \
+    --web.listen-address=:{{ node_exporter_port }} \
+    --collector.textfile.directory=/var/lib/node_exporter/textfile_collector \
+    --collector.systemd \
+    --collector.processes
+
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

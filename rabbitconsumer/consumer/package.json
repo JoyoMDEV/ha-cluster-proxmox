@@ -1,0 +1,25 @@
+{
+  "name": "rabbitconsumer",
+  "version": "1.0.0",
+  "scripts": {
+    "start": "ts-node src/consumer.ts",
+    "start:consumer": "ts-node src/consumer.ts",
+    "build": "tsc"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.19.0",
+    "amqplib": "^0.10.3",
+    "dotenv": "^16.3.1",
+    "execa": "^9.6.0",
+    "pg": "^8.11.0"
+  },
+  "devDependencies": {
+    "@types/amqplib": "^0.10.8",
+    "@types/dotenv": "^8.2.3",
+    "@types/node": "^20.5.1",
+    "@types/pg": "^8.15.6",
+    "prisma": "^6.19.0",
+    "ts-node": "^10.9.1",
+    "typescript": "^5.2.2"
+  }
+}

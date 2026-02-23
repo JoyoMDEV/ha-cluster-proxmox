@@ -1,0 +1,24 @@
+---
+- name: Create Alpine LXC container
+  community.general.proxmox:
+    api_host: "{{ proxmox_api_host }}"
+    api_user: "{{ proxmox_api_user }}"
+    api_token_id: "{{ proxmox_api_token_id }}"
+    api_token_secret: "{{ proxmox_api_token_secret }}"
+    node: "{{ lxc_alpine_node }}"
+    vmid: "{{ lxc_alpine_vmid }}"
+    hostname: "{{ lxc_alpine_hostname }}"
+    ostemplate: "{{ lxc_alpine_template }}"
+    storage: "{{ lxc_alpine_storage }}"
+    cores: "{{ lxc_alpine_cores }}"
+    memory: "{{ lxc_alpine_memory }}"
+    swap: "{{ lxc_alpine_swap }}"
+    password: "{{ lxc_alpine_password }}"
+    netif:
+      net0: "name=eth0,bridge=vmbr0,ip={{ lxc_alpine_ip }}/24,gw={{ lxc_alpine_gateway }}"
+    unprivileged: "{{ lxc_alpine_unprivileged }}"
+    onboot: "{{ lxc_alpine_onboot }}"
+    nameserver: "{{ lxc_alpine_nameserver }}"
+    searchdomain: "{{ lxc_alpine_searchdomain }}"
+    state: present
+  delegate_to: localhost

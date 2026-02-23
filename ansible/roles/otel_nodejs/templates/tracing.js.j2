@@ -1,0 +1,122 @@
+/**
+ * OpenTelemetry Node.js Auto-Instrumentation Bootstrap
+ * This file must be required BEFORE any other imports
+ * Usage: node --require ./tracing.js app.js
+ */
+
+'use strict';
+
+const { NodeSDK } = require('@opentelemetry/sdk-node');
+const { getNodeAutoInstrumentations } = require('@opentelemetry/auto-instrumentations-node');
+const { OTLPTraceExporter } = require('@opentelemetry/exporter-trace-otlp-http');
+const { OTLPLogExporter } = require('@opentelemetry/exporter-logs-otlp-http');
+const { BatchLogRecordProcessor } = require('@opentelemetry/sdk-logs');
+const { Resource } = require('@opentelemetry/resources');
+const { 
+  ATTR_SERVICE_NAME, 
+  ATTR_SERVICE_VERSION,
+  ATTR_SERVICE_NAMESPACE,
+  ATTR_DEPLOYMENT_ENVIRONMENT 
+} = require('@opentelemetry/semantic-conventions');
+const { diag, DiagConsoleLogger, DiagLogLevel } = require('@opentelemetry/api');
+const { W3CTraceContextPropagator } = require('@opentelemetry/core');
+const { CompositePropagator, W3CBaggagePropagator } = require('@opentelemetry/core');
+
+// Enable debug logging (set to DiagLogLevel.INFO or DiagLogLevel.NONE in production)
+diag.setLogger(new DiagConsoleLogger(), DiagLogLevel.WARN);
+
+// Configuration from environment
+const serviceName = process.env.OTEL_SERVICE_NAME || '{{ otel_service_name }}';
+const serviceVersion = process.env.OTEL_SERVICE_VERSION || '{{ otel_service_version }}';
+const otlpEndpoint = process.env.OTEL_EXPORTER_OTLP_ENDPOINT || '{{ otel_exporter_otlp_endpoint }}';
+
+console.log(`[OTEL] Initializing OpenTelemetry for service: ${serviceName}`);
+console.log(`[OTEL] OTLP endpoint: ${otlpEndpoint}`);
+
+// Create resource with service identification
+const resource = new Resource({
+  [ATTR_SERVICE_NAME]: serviceName,
+  [ATTR_SERVICE_VERSION]: serviceVersion,
+  [ATTR_SERVICE_NAMESPACE]: '{{ otel_resource_attributes["service.namespace"] | default("proxmox-lab") }}',
+  [ATTR_DEPLOYMENT_ENVIRONMENT]: '{{ otel_resource_attributes["deployment.environment"] | default("production") }}',
+  'host.name': process.env.HOSTNAME || require('os').hostname(),
+});
+
+// Configure trace exporter
+const traceExporter = new OTLPTraceExporter({
+  url: `${otlpEndpoint}/v1/traces`,
+  headers: {},
+});
+
+// Configure log exporter (optional - logs also go to Promtail)
+const logExporter = new OTLPLogExporter({
+  url: `${otlpEndpoint}/v1/logs`,
+  headers: {},
+});
+
+// Initialize the SDK
+const sdk = new NodeSDK({
+  resource: resource,
+  traceExporter: traceExporter,
+  logRecordProcessor: new BatchLogRecordProcessor(logExporter),
+  textMapPropagator: new CompositePropagator({
+    propagators: [
+      new W3CTraceContextPropagator(),
+      new W3CBaggagePropagator(),
+    ],
+  }),
+  instrumentations: [
+    getNodeAutoInstrumentations({
+      // Customize instrumentations
+      '@opentelemetry/instrumentation-http': {
+        enabled: true,
+        ignoreIncomingRequestHook: (req) => {
+          // Ignore health check endpoints
+          return req.url === '/health' || req.url === '/ready' || req.url === '/metrics';
+        },
+      },
+      '@opentelemetry/instrumentation-express': {
+        enabled: true,
+      },
+      '@opentelemetry/instrumentation-amqplib': {
+        enabled: true,
+        // Propagate trace context through RabbitMQ messages
+        publishHook: (span, publishInfo) => {
+          span.setAttribute('messaging.rabbitmq.routing_key', publishInfo.routingKey);
+        },
+        consumeHook: (span, consumeInfo) => {
+          span.setAttribute('messaging.rabbitmq.routing_key', consumeInfo.routingKey);
+        },
+      },
+      '@opentelemetry/instrumentation-pg': {
+        enabled: true,
+        enhancedDatabaseReporting: true,
+      },
+      '@opentelemetry/instrumentation-fs': {
+        enabled: false, // Disable fs instrumentation - too noisy
+      },
+      '@opentelemetry/instrumentation-dns': {
+        enabled: false, // Disable DNS - too noisy
+      },
+    }),
+  ],
+});
+
+// Start the SDK
+sdk.start();
+
+// Graceful shutdown
+const shutdown = async () => {
+  console.log('[OTEL] Shutting down OpenTelemetry SDK...');
+  try {
+    await sdk.shutdown();
+    console.log('[OTEL] SDK shut down successfully');
+  } catch (error) {
+    console.error('[OTEL] Error shutting down SDK:', error);
+  }
+};
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+console.log('[OTEL] OpenTelemetry initialized successfully');

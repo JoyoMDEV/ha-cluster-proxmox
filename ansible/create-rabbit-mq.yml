@@ -1,0 +1,48 @@
+---
+- name: create rabbitMQ LXCs
+  hosts: rabbitmq_cluster
+  gather_facts: false
+  connection: local
+  vars:
+    lxc_alpine_hostname: "{{ inventory_hostname }}"
+    lxc_alpine_vmid: "{{ proxmox_id }}"
+    lxc_alpine_node: "{{ proxmox_node }}"
+    lxc_alpine_ip: "{{ ansible_host }}"
+    lxc_alpine_gateway: "{{ default_gateway }}"
+    lxc_alpine_cores: 2
+    lxc_alpine_memory: 2048
+  roles:
+    - lxc_alpine
+
+- name: Start RabbitMQ LXC Containers
+  hosts: rabbitmq_cluster
+  gather_facts: false
+  tasks:
+    - name: Start LXC container
+      community.general.proxmox:
+        vmid: "{{ proxmox_id }}"
+        node: "{{ proxmox_node }}"
+        api_host: "{{ proxmox_api_host }}"
+        api_user: "{{ proxmox_api_user }}"
+        api_token_id: "{{ proxmox_api_token_id }}"
+        api_token_secret: "{{ proxmox_api_token_secret }}"
+        state: started
+      register: container_start
+      delegate_to: localhost
+
+    - name: Wait for containers to be ready
+      ansible.builtin.shell: |
+        /usr/sbin/pct exec {{ proxmox_id }} -- hostname
+      delegate_to: "{{ proxmox_node }}"
+      register: container_ready
+      until: container_ready.rc == 0
+      retries: 12
+      delay: 5
+
+- name: Install and Configure RabbitMQ
+  hosts: rabbitmq_cluster
+  gather_facts: false
+  vars:
+    rabbitmq_vmid: "{{ proxmox_id }}"
+  roles:
+    - rabbitmq

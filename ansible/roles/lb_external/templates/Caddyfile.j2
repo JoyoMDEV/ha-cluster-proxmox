@@ -1,0 +1,20 @@
+{
+    email {{ lb_external_caddy_email | default('admin@example.com') }}
+}
+
+:80 {
+    log {
+        output file /var/log/caddy/access.log {
+            roll_size 100mb
+            roll_keep 5
+        }
+        format json
+    }
+
+    reverse_proxy {{ lb_external_webapp_ips | default('192.168.110.31:3000 192.168.110.32:3000') }} {
+        lb_policy cookie
+
+        header_up X-Real-IP {remote_host}
+        header_up X-Request-Start {time.now.unix_milli}
+    }
+}

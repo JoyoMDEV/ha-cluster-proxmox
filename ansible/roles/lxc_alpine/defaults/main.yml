@@ -1,0 +1,14 @@
+---
+# Alpine LXC Container Defaults
+lxc_alpine_template: "sausagefs:vztmpl/alpine-lxc.tar.xz"
+lxc_alpine_storage: "local-zfs"
+lxc_alpine_cores: 1
+lxc_alpine_memory: 512
+lxc_alpine_swap: 256
+lxc_alpine_disk: "2"
+lxc_alpine_unprivileged: true
+lxc_alpine_onboot: true
+lxc_alpine_start: true
+lxc_alpine_nameserver: "8.8.8.8"
+lxc_alpine_searchdomain: "local"
+lxc_alpine_password: "{{ vault_default_password }}"

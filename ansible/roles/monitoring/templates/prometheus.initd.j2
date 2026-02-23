@@ -1,0 +1,27 @@
+#!/sbin/openrc-run
+
+name="prometheus"
+description="Prometheus monitoring system"
+
+command="/usr/local/bin/prometheus"
+command_args="--config.file=/etc/prometheus/prometheus.yml \
+  --storage.tsdb.path={{ prometheus_data_dir }} \
+  --storage.tsdb.retention.time={{ prometheus_retention }} \
+  --web.listen-address=0.0.0.0:{{ prometheus_port }} \
+  --web.enable-lifecycle"
+command_user="prometheus"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/prometheus.log"
+error_log="/var/log/prometheus.err"
+
+depend() {
+    need net
+    after firewall
+}
+
+start_pre() {
+    checkpath -d -o prometheus:prometheus -m 0755 {{ prometheus_data_dir }}
+    checkpath -f -o prometheus:prometheus -m 0644 /var/log/prometheus.log
+    checkpath -f -o prometheus:prometheus -m 0644 /var/log/prometheus.err
+}

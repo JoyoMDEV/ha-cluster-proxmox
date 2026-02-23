@@ -1,0 +1,131 @@
+---
+# Complete Monitoring Stack Deployment
+# Deploys: Prometheus, Grafana, Loki, Tempo, Node Exporter, PVE Exporter
+# Usage: ansible-playbook -i inventory/inventory.ini deploy-monitoring-full.yml
+
+# Step 1: Deploy Node Exporter on all Proxmox hosts
+- name: Deploy Node Exporter on Proxmox Hosts
+  hosts: proxmox_cluster
+  gather_facts: false
+  become: true
+  roles:
+    - node_exporter
+
+# Step 2: Create monitoring LXC and deploy core stack
+- name: Deploy Monitoring Stack (Prometheus, Grafana, Loki, Tempo)
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - monitoring
+
+# Step 3: Deploy PVE Exporter on monitoring container
+- name: Deploy PVE Exporter
+  hosts: localhost
+  gather_facts: false
+  vars:
+    monitoring_vmid: 200
+    monitoring_node: "pve2"
+  roles:
+    - pve_exporter
+
+# Step 4: Update Prometheus config with all targets and reload
+- name: Update Prometheus Configuration with Exporters
+  hosts: localhost
+  gather_facts: false
+  vars:
+    monitoring_vmid: 200
+    monitoring_node: "pve2"
+    prometheus_port: 9090
+    prometheus_scrape_interval: "15s"
+    pve_exporter_port: 9221
+    prometheus_targets:
+      - job_name: "patroni"
+        targets:
+          - "192.168.110.61:8008"
+          - "192.168.110.62:8008"
+          - "192.168.110.63:8008"
+        metrics_path: "/metrics"
+      - job_name: "rabbitmq"
+        targets:
+          - "192.168.110.41:15692"
+          - "192.168.110.42:15692"
+          - "192.168.110.43:15692"
+        metrics_path: "/metrics"
+      - job_name: "haproxy"
+        targets:
+          - "192.168.110.21:8404"
+        metrics_path: "/stats;csv"
+  tasks:
+    - name: Template Prometheus config locally
+      ansible.builtin.template:
+        src: roles/monitoring/templates/prometheus.yml.j2
+        dest: /tmp/prometheus_{{ monitoring_vmid }}.yml
+      delegate_to: localhost
+
+    - name: Copy Prometheus config to Proxmox host
+      ansible.builtin.copy:
+        src: /tmp/prometheus_{{ monitoring_vmid }}.yml
+        dest: /tmp/prometheus_{{ monitoring_vmid }}.yml
+      delegate_to: "{{ monitoring_node }}"
+
+    - name: Push Prometheus config into container
+      ansible.builtin.shell: |
+        pct push {{ monitoring_vmid }} /tmp/prometheus_{{ monitoring_vmid }}.yml /etc/prometheus/prometheus.yml
+      delegate_to: "{{ monitoring_node }}"
+
+    - name: Reload Prometheus
+      ansible.builtin.shell: |
+        pct exec {{ monitoring_vmid }} -- sh -c "
+          curl -s -X POST http://localhost:9090/-/reload || rc-service prometheus restart
+        "
+      delegate_to: "{{ monitoring_node }}"
+
+    - name: Cleanup temp files
+      ansible.builtin.file:
+        path: /tmp/prometheus_{{ monitoring_vmid }}.yml
+        state: absent
+      delegate_to: localhost
+
+    - name: Cleanup temp files on Proxmox
+      ansible.builtin.file:
+        path: /tmp/prometheus_{{ monitoring_vmid }}.yml
+        state: absent
+      delegate_to: "{{ monitoring_node }}"
+
+# Final summary
+- name: Print Access Information
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Show access details
+      ansible.builtin.debug:
+        msg: |
+          ════════════════════════════════════════════════════════════
+          Monitoring Stack Deployed Successfully!
+          ════════════════════════════════════════════════════════════
+          
+          Access URLs:
+            Grafana:    http://192.168.110.100:3000
+            Prometheus: http://192.168.110.100:9090
+            Loki:       http://192.168.110.100:3100
+            Tempo:      http://192.168.110.100:3200
+          
+          Grafana Login:
+            User: admin
+            Pass: {{ vault_default_password }}
+          
+          OTLP Endpoints (for tracing):
+            gRPC: 192.168.110.100:4317
+            HTTP: 192.168.110.100:4318
+          
+          Prometheus Targets:
+            - Node Exporter:  pve1:9100, pve2:9100, pve3:9100
+            - PVE Exporter:   localhost:9221 (all nodes)
+            - Patroni:        192.168.110.61-63:8008
+            - RabbitMQ:       192.168.110.41-43:15692
+            - HAProxy:        192.168.110.21:8404
+          
+          Dashboard:
+            "Proxmox Cluster Overview" is pre-installed
+          
+          ════════════════════════════════════════════════════════════

@@ -1,0 +1,5 @@
+---
+- name: Restart promtail
+  ansible.builtin.shell: |
+    pct exec {{ promtail_vmid }} -- rc-service promtail restart
+  delegate_to: "{{ promtail_proxmox_node }}"

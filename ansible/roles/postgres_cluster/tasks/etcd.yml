@@ -1,0 +1,106 @@
+---
+- name: Install etcd on all nodes
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- apk add etcd etcd-ctl
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Create etcd directories
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- mkdir -p /etc/etcd /var/log/etcd /var/lib/etcd
+    pct exec {{ item.vmid }} -- chown -R etcd:etcd /etc/etcd /var/log/etcd /var/lib/etcd
+    pct exec {{ item.vmid }} -- chmod 700 /var/lib/etcd
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Template etcd YAML config locally
+  ansible.builtin.template:
+    src: etcd.conf.j2
+    dest: "/tmp/etcd_{{ item.vmid }}.conf.yml"
+  delegate_to: localhost
+  vars:
+    etcd_name: "{{ item.hostname }}"
+    etcd_ip: "{{ item.ip }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Template etcd init script locally
+  ansible.builtin.template:
+    src: etcd.initd.j2
+    dest: "/tmp/etcd_initd_{{ item.vmid }}"
+  delegate_to: localhost
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Copy etcd config to Proxmox hosts
+  ansible.builtin.copy:
+    src: "/tmp/etcd_{{ item.vmid }}.conf.yml"
+    dest: "/tmp/etcd_{{ item.vmid }}.conf.yml"
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Copy etcd init script to Proxmox hosts
+  ansible.builtin.copy:
+    src: "/tmp/etcd_initd_{{ item.vmid }}"
+    dest: "/tmp/etcd_initd_{{ item.vmid }}"
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Push etcd config into containers
+  ansible.builtin.shell: |
+    pct push {{ item.vmid }} /tmp/etcd_{{ item.vmid }}.conf.yml /etc/etcd/etcd.conf.yml
+    pct exec {{ item.vmid }} -- chown etcd:etcd /etc/etcd/etcd.conf.yml
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Push etcd init script into containers
+  ansible.builtin.shell: |
+    pct push {{ item.vmid }} /tmp/etcd_initd_{{ item.vmid }} /etc/init.d/etcd
+    pct exec {{ item.vmid }} -- chmod +x /etc/init.d/etcd
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Enable etcd
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- rc-update add etcd default
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+  failed_when: false
+
+- name: Start etcd on all nodes in parallel
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- rc-service etcd start
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+  async: 60
+  poll: 0
+  register: etcd_start
+
+- name: Wait for etcd to initialize
+  ansible.builtin.pause:
+    seconds: 5
+
+- name: Wait for etcd cluster to form
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- etcdctl --endpoints=http://127.0.0.1:2379 endpoint health
+  delegate_to: "{{ item.node }}"
+  loop: "{{ postgres_cluster_nodes }}"
+  register: etcd_health
+  until: etcd_health.rc == 0
+  retries: 24
+  delay: 5
+
+- name: Verify etcd cluster membership
+  ansible.builtin.shell: |
+    pct exec {{ postgres_cluster_nodes[0].vmid }} -- etcdctl --endpoints=http://127.0.0.1:2379 member list
+  delegate_to: "{{ postgres_cluster_nodes[0].node }}"
+  register: etcd_members
+
+- name: Show etcd cluster members
+  ansible.builtin.debug:
+    msg: "{{ etcd_members.stdout_lines }}"
+
+- name: Cleanup temp files on localhost
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  delegate_to: localhost
+  loop: "{{ postgres_cluster_nodes | map(attribute='vmid') | map('regex_replace', '^(.*)$', '/tmp/etcd_\\1.conf.yml') | list + postgres_cluster_nodes | map(attribute='vmid') | map('regex_replace', '^(.*)$', '/tmp/etcd_initd_\\1') | list }}"

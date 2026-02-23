@@ -1,0 +1,23 @@
+#!/sbin/openrc-run
+
+name="patroni"
+description="Patroni PostgreSQL HA"
+
+command="/usr/bin/patroni"
+command_args="/etc/patroni/patroni.yml"
+command_background="yes"
+command_user="postgres"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/patroni.log"
+error_log="/var/log/patroni.log"
+
+depend() {
+    need net
+    after etcd
+}
+
+start_pre() {
+    checkpath --directory --owner postgres:postgres --mode 0700 /var/lib/postgresql/data
+    checkpath --directory --owner postgres:postgres --mode 0755 /run/postgresql
+    checkpath --file --owner postgres:postgres --mode 0644 /var/log/patroni.log
+}

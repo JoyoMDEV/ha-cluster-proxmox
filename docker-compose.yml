@@ -1,0 +1,57 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16
+    container_name: postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: middleware_user
+      POSTGRES_PASSWORD: secret
+      POSTGRES_DB: middleware_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - backend
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    restart: unless-stopped
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: user
+      RABBITMQ_DEFAULT_PASS: pass
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_running"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - backend
+
+  rabbitconsumer:
+    build:
+      context: ./rabbitconsumer/consumer
+    container_name: rabbitconsumer
+    depends_on:
+      rabbitmq:
+        condition: service_healthy # 👈
+      postgres:
+        condition: service_started
+    env_file:
+      - ./rabbitconsumer/consumer/.env
+    working_dir: /app
+    command: ["sh", "./entrypoint.sh"]
+    networks:
+      - backend
+
+volumes:
+  postgres_data:
+
+networks:
+  backend:

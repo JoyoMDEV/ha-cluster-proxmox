@@ -1,0 +1,25 @@
+#!/sbin/openrc-run
+
+name="grafana"
+description="Grafana dashboard and visualization platform"
+
+command="/opt/grafana/bin/grafana-server"
+command_args="--homepath=/opt/grafana --config=/etc/grafana/grafana.ini"
+command_user="grafana"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+directory="/opt/grafana"
+output_log="/var/log/grafana/grafana.log"
+error_log="/var/log/grafana/grafana.err"
+
+depend() {
+    need net
+    after firewall prometheus loki tempo
+}
+
+start_pre() {
+    checkpath -d -o grafana:grafana -m 0755 {{ grafana_data_dir }}
+    checkpath -d -o grafana:grafana -m 0755 {{ grafana_data_dir }}/plugins
+    checkpath -d -o grafana:grafana -m 0755 {{ grafana_data_dir }}/dashboards
+    checkpath -d -o grafana:grafana -m 0755 /var/log/grafana
+}

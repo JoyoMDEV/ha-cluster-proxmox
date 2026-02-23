@@ -1,0 +1,53 @@
+---
+- name: Update apk repositories
+  ansible.builtin.shell: |
+    pct exec {{ lb_internal_vmid }} -- apk update
+  delegate_to: "{{ lb_internal_proxmox_host }}"
+  changed_when: false
+
+- name: Install haproxy
+  ansible.builtin.shell: |
+    pct exec {{ lb_internal_vmid }} -- apk add haproxy
+  delegate_to: "{{ lb_internal_proxmox_host }}"
+
+- name: Template haproxy.cfg locally
+  ansible.builtin.template:
+    src: haproxy.cfg.j2
+    dest: /tmp/haproxy_{{ lb_internal_vmid }}.cfg
+  delegate_to: localhost
+
+- name: Copy haproxy.cfg to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/haproxy_{{ lb_internal_vmid }}.cfg
+    dest: /tmp/haproxy_{{ lb_internal_vmid }}.cfg
+  delegate_to: "{{ lb_internal_proxmox_host }}"
+
+- name: Push haproxy.cfg into container
+  ansible.builtin.shell: |
+    pct push {{ lb_internal_vmid }} /tmp/haproxy_{{ lb_internal_vmid }}.cfg /etc/haproxy/haproxy.cfg
+  delegate_to: "{{ lb_internal_proxmox_host }}"
+  changed_when: true
+
+- name: Enable haproxy service
+  ansible.builtin.shell: |
+    pct exec {{ lb_internal_vmid }} -- rc-update add haproxy default
+  delegate_to: "{{ lb_internal_proxmox_host }}"
+  register: lb_internal_haproxy_enable
+  changed_when: "'added' in lb_internal_haproxy_enable.stdout"
+  failed_when: false
+
+- name: Start haproxy service
+  ansible.builtin.shell: |
+    pct exec {{ lb_internal_vmid }} -- rc-service haproxy start
+  delegate_to: "{{ lb_internal_proxmox_host }}"
+  register: lb_internal_haproxy_start
+  changed_when: "'Starting' in lb_internal_haproxy_start.stdout"
+  failed_when: false
+
+- name: Cleanup temp files on Proxmox host
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/haproxy_{{ lb_internal_vmid }}.cfg
+  delegate_to: "{{ lb_internal_proxmox_host }}"

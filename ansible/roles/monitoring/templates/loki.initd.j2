@@ -1,0 +1,26 @@
+#!/sbin/openrc-run
+
+name="loki"
+description="Grafana Loki log aggregation system"
+
+command="/usr/local/bin/loki"
+command_args="-config.file=/etc/loki/loki.yml"
+command_user="loki"
+command_background="yes"
+pidfile="/run/${RC_SVCNAME}.pid"
+output_log="/var/log/loki.log"
+error_log="/var/log/loki.err"
+
+depend() {
+    need net
+    after firewall
+}
+
+start_pre() {
+    checkpath -d -o loki:loki -m 0755 {{ loki_data_dir }}
+    checkpath -d -o loki:loki -m 0755 {{ loki_data_dir }}/chunks
+    checkpath -d -o loki:loki -m 0755 {{ loki_data_dir }}/rules
+    checkpath -d -o loki:loki -m 0755 {{ loki_data_dir }}/compactor
+    checkpath -f -o loki:loki -m 0644 /var/log/loki.log
+    checkpath -f -o loki:loki -m 0644 /var/log/loki.err
+}

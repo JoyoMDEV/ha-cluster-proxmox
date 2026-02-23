@@ -1,0 +1,62 @@
+#!/bin/sh
+# /app/run-webapp.sh
+# Wrapper script für Node.js mit Auto-Restart bei Fatal Errors
+
+LOGFILE="/var/log/webapp.log"
+ERRFILE="/var/log/webapp.err"
+MAX_RESTARTS={{ webapp_max_restarts | default(10) }}
+RESTART_WINDOW={{ webapp_restart_window | default(60) }}
+RESTART_DELAY={{ webapp_restart_delay | default(5) }}
+
+restart_count=0
+window_start=$(date +%s)
+
+log() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$ERRFILE"
+}
+
+while true; do
+    current_time=$(date +%s)
+    
+    # Reset counter wenn außerhalb des Zeitfensters
+    if [ $((current_time - window_start)) -gt $RESTART_WINDOW ]; then
+        restart_count=0
+        window_start=$current_time
+    fi
+    
+    # Prüfe ob max restarts erreicht
+    if [ $restart_count -ge $MAX_RESTARTS ]; then
+        log "FATAL: Max restarts ($MAX_RESTARTS) in $RESTART_WINDOW seconds reached. Giving up."
+        exit 1
+    fi
+    
+    log "Starting Node.js application (attempt $((restart_count + 1)))"
+    
+    # Node.js starten
+    /usr/bin/node /app/.output/server/index.mjs >> "$LOGFILE" 2>> "$ERRFILE"
+    EXIT_CODE=$?
+    
+    # Exit Code analysieren
+    case $EXIT_CODE in
+        0)
+            log "Application exited cleanly (code 0). Stopping."
+            exit 0
+            ;;
+        134)
+            log "FATAL ERROR: SIGABRT (code 134) - likely heap out of memory"
+            ;;
+        137)
+            log "FATAL ERROR: SIGKILL (code 137) - killed by OOM killer"
+            ;;
+        139)
+            log "FATAL ERROR: SIGSEGV (code 139) - segmentation fault"
+            ;;
+        *)
+            log "Application crashed with exit code $EXIT_CODE"
+            ;;
+    esac
+    
+    restart_count=$((restart_count + 1))
+    log "Restarting in $RESTART_DELAY seconds... ($restart_count/$MAX_RESTARTS)"
+    sleep $RESTART_DELAY
+done

@@ -1,0 +1,29 @@
+---
+worker_nodes:
+  - vmid: 151
+    hostname: "worker-1"
+    node: "pve2"
+    ip: "192.168.110.51"
+  - vmid: 152
+    hostname: "worker-2"
+    node: "pve3"
+    ip: "192.168.110.52"
+
+worker_storage: "local-zfs"
+worker_cores: 2
+worker_memory: 2048
+worker_gateway: "{{ default_gateway }}"
+
+# Service configuration
+worker_haproxy_host: "192.168.110.21"
+worker_postgres_db: "appdb"
+worker_postgres_user: "admin"
+worker_postgres_password: "{{ vault_default_password }}"
+worker_rabbitmq_user: "user"
+worker_rabbitmq_password: "{{ vault_default_password }}"
+
+# OpenTelemetry Configuration
+worker_otel_enabled: true
+worker_otel_endpoint: "http://192.168.110.100:4318"
+worker_otel_sample_rate: "1.0"
+worker_otel_log_level: "warn"

@@ -1,0 +1,152 @@
+---
+# Grafana setup for Alpine LXC
+
+- name: Download and install Grafana
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      cd /tmp
+      GRAFANA_VERSION='11.3.0'
+      wget -q https://dl.grafana.com/oss/release/grafana-\${GRAFANA_VERSION}.linux-amd64.tar.gz
+      tar xzf grafana-\${GRAFANA_VERSION}.linux-amd64.tar.gz
+      mv grafana-v\${GRAFANA_VERSION} /opt/grafana
+      rm -f grafana-\${GRAFANA_VERSION}.linux-amd64.tar.gz
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Create grafana user and set permissions
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      adduser -D -H -s /sbin/nologin grafana || true
+      chown -R grafana:grafana /opt/grafana
+      chown -R grafana:grafana {{ grafana_data_dir }}
+      chown -R grafana:grafana /etc/grafana
+      mkdir -p {{ grafana_data_dir }}/plugins
+      mkdir -p {{ grafana_data_dir }}/dashboards
+      mkdir -p /var/log/grafana
+      chown -R grafana:grafana /var/log/grafana
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Template Grafana config locally
+  ansible.builtin.template:
+    src: grafana.ini.j2
+    dest: /tmp/grafana_{{ monitoring_vmid }}.ini
+  delegate_to: localhost
+
+- name: Copy Grafana config to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/grafana_{{ monitoring_vmid }}.ini
+    dest: /tmp/grafana_{{ monitoring_vmid }}.ini
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Push Grafana config into container
+  ansible.builtin.shell: |
+    pct push {{ monitoring_vmid }} /tmp/grafana_{{ monitoring_vmid }}.ini /etc/grafana/grafana.ini
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Template Grafana datasources provisioning locally
+  ansible.builtin.template:
+    src: grafana-datasources.yml.j2
+    dest: /tmp/grafana_datasources_{{ monitoring_vmid }}.yml
+  delegate_to: localhost
+
+- name: Copy Grafana datasources to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/grafana_datasources_{{ monitoring_vmid }}.yml
+    dest: /tmp/grafana_datasources_{{ monitoring_vmid }}.yml
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Create provisioning directories and push datasources
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- mkdir -p /etc/grafana/provisioning/datasources /etc/grafana/provisioning/dashboards
+    pct push {{ monitoring_vmid }} /tmp/grafana_datasources_{{ monitoring_vmid }}.yml /etc/grafana/provisioning/datasources/datasources.yml
+  delegate_to: "{{ monitoring_node }}"
+
+# Dashboard provisioning
+- name: Template Grafana dashboards provider config locally
+  ansible.builtin.template:
+    src: grafana-dashboards-provider.yml.j2
+    dest: /tmp/grafana_dashboards_provider_{{ monitoring_vmid }}.yml
+  delegate_to: localhost
+
+- name: Copy Grafana dashboards provider to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/grafana_dashboards_provider_{{ monitoring_vmid }}.yml
+    dest: /tmp/grafana_dashboards_provider_{{ monitoring_vmid }}.yml
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Push dashboards provider config into container
+  ansible.builtin.shell: |
+    pct push {{ monitoring_vmid }} /tmp/grafana_dashboards_provider_{{ monitoring_vmid }}.yml /etc/grafana/provisioning/dashboards/default.yml
+  delegate_to: "{{ monitoring_node }}"
+
+# Copy dashboard JSON files
+- name: Find dashboard files
+  ansible.builtin.find:
+    paths: "{{ role_path }}/files/dashboards"
+    patterns: "*.json"
+  delegate_to: localhost
+  register: dashboard_files
+
+- name: Copy dashboard files to Proxmox host
+  ansible.builtin.copy:
+    src: "{{ item.path }}"
+    dest: "/tmp/dashboard_{{ item.path | basename }}"
+  delegate_to: "{{ monitoring_node }}"
+  loop: "{{ dashboard_files.files }}"
+
+- name: Push dashboard files into container
+  ansible.builtin.shell: |
+    pct push {{ monitoring_vmid }} /tmp/dashboard_{{ item.path | basename }} {{ grafana_data_dir }}/dashboards/{{ item.path | basename }}
+    pct exec {{ monitoring_vmid }} -- chown grafana:grafana {{ grafana_data_dir }}/dashboards/{{ item.path | basename }}
+  delegate_to: "{{ monitoring_node }}"
+  loop: "{{ dashboard_files.files }}"
+
+- name: Cleanup dashboard temp files on Proxmox
+  ansible.builtin.file:
+    path: "/tmp/dashboard_{{ item.path | basename }}"
+    state: absent
+  delegate_to: "{{ monitoring_node }}"
+  loop: "{{ dashboard_files.files }}"
+
+- name: Template Grafana init script locally
+  ansible.builtin.template:
+    src: grafana.initd.j2
+    dest: /tmp/grafana_initd_{{ monitoring_vmid }}
+    mode: '0755'
+  delegate_to: localhost
+
+- name: Copy Grafana init script to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/grafana_initd_{{ monitoring_vmid }}
+    dest: /tmp/grafana_initd_{{ monitoring_vmid }}
+    mode: '0755'
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Push Grafana init script into container
+  ansible.builtin.shell: |
+    pct push {{ monitoring_vmid }} /tmp/grafana_initd_{{ monitoring_vmid }} /etc/init.d/grafana
+    pct exec {{ monitoring_vmid }} -- chmod +x /etc/init.d/grafana
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Cleanup Grafana temp files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/grafana_{{ monitoring_vmid }}.ini
+    - /tmp/grafana_datasources_{{ monitoring_vmid }}.yml
+    - /tmp/grafana_dashboards_provider_{{ monitoring_vmid }}.yml
+    - /tmp/grafana_initd_{{ monitoring_vmid }}
+  delegate_to: localhost
+
+- name: Cleanup Grafana temp files on Proxmox
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/grafana_{{ monitoring_vmid }}.ini
+    - /tmp/grafana_datasources_{{ monitoring_vmid }}.yml
+    - /tmp/grafana_dashboards_provider_{{ monitoring_vmid }}.yml
+    - /tmp/grafana_initd_{{ monitoring_vmid }}
+  delegate_to: "{{ monitoring_node }}"

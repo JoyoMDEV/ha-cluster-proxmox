@@ -1,0 +1,79 @@
+---
+# Tempo setup for Alpine LXC
+
+- name: Download and install Tempo
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      cd /tmp
+      TEMPO_VERSION='2.6.1'
+      wget -q https://github.com/grafana/tempo/releases/download/v\${TEMPO_VERSION}/tempo_\${TEMPO_VERSION}_linux_amd64.tar.gz
+      tar xzf tempo_\${TEMPO_VERSION}_linux_amd64.tar.gz
+      mv tempo /usr/local/bin/tempo
+      chmod +x /usr/local/bin/tempo
+      rm -rf tempo_\${TEMPO_VERSION}_linux_amd64.tar.gz
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Create tempo user
+  ansible.builtin.shell: |
+    pct exec {{ monitoring_vmid }} -- sh -c "
+      adduser -D -H -s /sbin/nologin tempo || true
+      chown -R tempo:tempo {{ tempo_data_dir }}
+      chown -R tempo:tempo /etc/tempo
+    "
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Template Tempo config locally
+  ansible.builtin.template:
+    src: tempo.yml.j2
+    dest: /tmp/tempo_{{ monitoring_vmid }}.yml
+  delegate_to: localhost
+
+- name: Copy Tempo config to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/tempo_{{ monitoring_vmid }}.yml
+    dest: /tmp/tempo_{{ monitoring_vmid }}.yml
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Push Tempo config into container
+  ansible.builtin.shell: |
+    pct push {{ monitoring_vmid }} /tmp/tempo_{{ monitoring_vmid }}.yml /etc/tempo/tempo.yml
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Template Tempo init script locally
+  ansible.builtin.template:
+    src: tempo.initd.j2
+    dest: /tmp/tempo_initd_{{ monitoring_vmid }}
+    mode: '0755'
+  delegate_to: localhost
+
+- name: Copy Tempo init script to Proxmox host
+  ansible.builtin.copy:
+    src: /tmp/tempo_initd_{{ monitoring_vmid }}
+    dest: /tmp/tempo_initd_{{ monitoring_vmid }}
+    mode: '0755'
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Push Tempo init script into container
+  ansible.builtin.shell: |
+    pct push {{ monitoring_vmid }} /tmp/tempo_initd_{{ monitoring_vmid }} /etc/init.d/tempo
+    pct exec {{ monitoring_vmid }} -- chmod +x /etc/init.d/tempo
+  delegate_to: "{{ monitoring_node }}"
+
+- name: Cleanup Tempo temp files
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/tempo_{{ monitoring_vmid }}.yml
+    - /tmp/tempo_initd_{{ monitoring_vmid }}
+  delegate_to: localhost
+
+- name: Cleanup Tempo temp files on Proxmox
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /tmp/tempo_{{ monitoring_vmid }}.yml
+    - /tmp/tempo_initd_{{ monitoring_vmid }}
+  delegate_to: "{{ monitoring_node }}"

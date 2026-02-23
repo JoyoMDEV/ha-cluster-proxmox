@@ -1,0 +1,9 @@
+---
+# worker-cluster.yml - Deploy RabbitMQ consumer workers
+# Usage: ansible-playbook worker-cluster.yml
+
+- name: Deploy Worker cluster
+  hosts: localhost
+  gather_facts: false
+  roles:
+    - worker

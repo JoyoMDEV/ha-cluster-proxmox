@@ -1,0 +1,64 @@
+---
+# OpenTelemetry Node.js instrumentation setup for Alpine LXC
+# This adds OTEL tracing to existing Node.js applications
+
+- name: Template tracing.js locally
+  ansible.builtin.template:
+    src: tracing.js.j2
+    dest: "/tmp/tracing_{{ otel_vmid }}.js"
+  delegate_to: localhost
+
+- name: Copy tracing.js to Proxmox host
+  ansible.builtin.copy:
+    src: "/tmp/tracing_{{ otel_vmid }}.js"
+    dest: "/tmp/tracing_{{ otel_vmid }}.js"
+  delegate_to: "{{ otel_proxmox_node }}"
+
+- name: Push tracing.js into container
+  ansible.builtin.shell: |
+    pct push {{ otel_vmid }} /tmp/tracing_{{ otel_vmid }}.js {{ otel_app_dir }}/tracing.js
+  delegate_to: "{{ otel_proxmox_node }}"
+
+- name: Install OpenTelemetry npm packages
+  ansible.builtin.shell: |
+    pct exec {{ otel_vmid }} -- sh -c "
+      cd {{ otel_app_dir }}
+      npm install --save \
+        @opentelemetry/api@^1.9.0 \
+        @opentelemetry/sdk-node@^0.57.0 \
+        @opentelemetry/auto-instrumentations-node@^0.55.0 \
+        @opentelemetry/exporter-trace-otlp-http@^0.57.0 \
+        @opentelemetry/exporter-logs-otlp-http@^0.57.0 \
+        @opentelemetry/sdk-logs@^0.57.0 \
+        @opentelemetry/resources@^1.29.0 \
+        @opentelemetry/semantic-conventions@^1.28.0 \
+        @opentelemetry/core@^1.29.0
+    "
+  delegate_to: "{{ otel_proxmox_node }}"
+
+- name: Cleanup temp files
+  ansible.builtin.file:
+    path: "/tmp/tracing_{{ otel_vmid }}.js"
+    state: absent
+  delegate_to: localhost
+
+- name: Cleanup temp files on Proxmox
+  ansible.builtin.file:
+    path: "/tmp/tracing_{{ otel_vmid }}.js"
+    state: absent
+  delegate_to: "{{ otel_proxmox_node }}"
+
+- name: Display OTEL configuration info
+  ansible.builtin.debug:
+    msg: |
+      OpenTelemetry installed for {{ otel_service_name }}
+      
+      To enable tracing, update the service start command to:
+        node --require ./tracing.js <your-app.js>
+      
+      Or set NODE_OPTIONS environment variable:
+        export NODE_OPTIONS="--require {{ otel_app_dir }}/tracing.js"
+      
+      Environment variables (optional overrides):
+        OTEL_SERVICE_NAME={{ otel_service_name }}
+        OTEL_EXPORTER_OTLP_ENDPOINT={{ otel_exporter_otlp_endpoint }}

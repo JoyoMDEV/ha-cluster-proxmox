@@ -1,0 +1,39 @@
+---
+- name: Create LXC containers
+  ansible.builtin.include_role:
+    name: lxc_alpine
+  vars:
+    lxc_alpine_vmid: "{{ item.vmid }}"
+    lxc_alpine_hostname: "{{ item.hostname }}"
+    lxc_alpine_node: "{{ item.node }}"
+    lxc_alpine_ip: "{{ item.ip }}"
+    lxc_alpine_gateway: "{{ postgres_cluster_gateway }}"
+    lxc_alpine_cores: "{{ postgres_cluster_cores }}"
+    lxc_alpine_memory: "{{ postgres_cluster_memory }}"
+    lxc_alpine_storage: "{{ postgres_cluster_storage }}"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Start containers
+  ansible.builtin.shell: |
+    pct start {{ item.vmid }}
+  delegate_to: "{{ item.node }}"
+  register: container_start
+  failed_when: false
+  changed_when: "'already running' not in container_start.stderr"
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Wait for containers to be ready
+  ansible.builtin.shell: |
+    pct exec {{ item.vmid }} -- echo "ready"
+  delegate_to: "{{ item.node }}"
+  register: container_ready
+  until: container_ready.rc == 0
+  retries: 12
+  delay: 5
+  loop: "{{ postgres_cluster_nodes }}"
+
+- name: Setup etcd
+  ansible.builtin.include_tasks: etcd.yml
+
+- name: Setup PostgreSQL and Patroni
+  ansible.builtin.include_tasks: patroni.yml

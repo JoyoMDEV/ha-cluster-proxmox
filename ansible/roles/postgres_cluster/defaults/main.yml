@@ -1,0 +1,24 @@
+---
+postgres_cluster_nodes:
+  - vmid: 161
+    hostname: "postgres-1"
+    node: "pve1"
+    ip: "192.168.110.61"
+  - vmid: 162
+    hostname: "postgres-2"
+    node: "pve2"
+    ip: "192.168.110.62"
+  - vmid: 163
+    hostname: "postgres-3"
+    node: "pve3"
+    ip: "192.168.110.63"
+
+postgres_cluster_scope: "postgres-cluster"
+postgres_cluster_storage: "local-zfs"
+postgres_cluster_cores: 2
+postgres_cluster_memory: 4096
+postgres_cluster_gateway: "{{ default_gateway }}"
+
+postgres_cluster_superuser_password: "{{ vault_default_password }}"
+postgres_cluster_replication_password: "{{ vault_default_password }}"
+postgres_cluster_admin_password: "{{ vault_default_password }}"

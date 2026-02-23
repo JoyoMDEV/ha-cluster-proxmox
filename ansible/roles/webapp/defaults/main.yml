@@ -1,0 +1,27 @@
+---
+# Webapp role defaults
+
+webapp_host: "0.0.0.0"
+webapp_port: 3000
+
+# RabbitMQ connection
+webapp_rabbitmq_host: "192.168.110.21"
+webapp_rabbitmq_user: "user"
+webapp_rabbitmq_pass: "{{ vault_default_password }}"
+webapp_rabbitmq_port: 5672
+webapp_rabbitmq_queue: "customers"
+
+# Node.js Memory Settings
+webapp_heap_size_mb: 4096
+webapp_threadpool_size: 4
+
+# Restart Settings
+webapp_max_restarts: 10
+webapp_restart_window: 60
+webapp_restart_delay: 5
+
+# OpenTelemetry Configuration
+webapp_otel_enabled: true
+webapp_otel_endpoint: "http://192.168.110.100:4318"
+webapp_otel_sample_rate: "1.0"
+webapp_otel_log_level: "warn"

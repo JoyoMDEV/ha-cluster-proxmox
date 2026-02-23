@@ -1,0 +1,27 @@
+---
+- name: Stop and Destroy RabbitMQ Cluster
+  hosts: rabbitmq_cluster
+  gather_facts: false
+  tasks:
+    - name: Stop LXC container
+      community.general.proxmox:
+        vmid: "{{ proxmox_id }}"
+        node: "{{ proxmox_node }}"
+        api_host: "{{ proxmox_api_host }}"
+        api_user: "{{ proxmox_api_user }}"
+        api_token_id: "{{ proxmox_api_token_id }}"
+        api_token_secret: "{{ proxmox_api_token_secret }}"
+        state: stopped
+        force: true
+      delegate_to: localhost
+
+    - name: Destroy LXC container
+      community.general.proxmox:
+        vmid: "{{ proxmox_id }}"
+        node: "{{ proxmox_node }}"
+        api_host: "{{ proxmox_api_host }}"
+        api_user: "{{ proxmox_api_user }}"
+        api_token_id: "{{ proxmox_api_token_id }}"
+        api_token_secret: "{{ proxmox_api_token_secret }}"
+        state: absent
+      delegate_to: localhost

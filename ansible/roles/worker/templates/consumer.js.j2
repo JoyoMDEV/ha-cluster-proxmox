@@ -1,0 +1,333 @@
+const amqp = require('amqplib');
+const { Pool } = require('pg');
+const { trace, context, propagation, SpanStatusCode } = require('@opentelemetry/api');
+
+const RABBIT_PORT = 5672;
+const RECONNECT_DELAY_MS = 5000;
+
+const config = {
+  postgres: {
+    host: '{{ worker_haproxy_host }}',
+    port: 5432,
+    database: '{{ worker_postgres_db }}',
+    user: '{{ worker_postgres_user }}',
+    password: '{{ worker_postgres_password }}',
+    max: 10,
+  },
+  rabbitmq: {
+    host: '{{ worker_haproxy_host }}',
+    user: '{{ worker_rabbitmq_user }}',
+    password: '{{ worker_rabbitmq_password }}',
+    queue: 'customers',
+  },
+};
+
+const pool = new Pool(config.postgres);
+const tracer = trace.getTracer('worker-consumer');
+
+let connection;
+let channel;
+let shuttingDown = false;
+
+/* --------------------------------------------------
+ * Structured Logging Helper
+ * -------------------------------------------------- */
+
+function log(level, msg, extra = {}) {
+  const activeSpan = trace.getActiveSpan();
+  const spanContext = activeSpan?.spanContext();
+  
+  const logEntry = {
+    timestamp: new Date().toISOString(),
+    level,
+    msg,
+    service: process.env.OTEL_SERVICE_NAME || 'worker',
+    ...extra,
+  };
+  
+  // Add trace context if available
+  if (spanContext) {
+    logEntry.traceId = spanContext.traceId;
+    logEntry.spanId = spanContext.spanId;
+  }
+  
+  console.log(JSON.stringify(logEntry));
+}
+
+const logger = {
+  info: (msg, extra) => log('info', msg, extra),
+  warn: (msg, extra) => log('warn', msg, extra),
+  error: (msg, extra) => log('error', msg, extra),
+  debug: (msg, extra) => log('debug', msg, extra),
+};
+
+/* --------------------------------------------------
+ * Database
+ * -------------------------------------------------- */
+
+async function initDatabase() {
+  const client = await pool.connect();
+  try {
+    await client.query('SELECT 1');
+    logger.info('Connected to PostgreSQL', { component: 'database' });
+
+    const res = await client.query(`
+      SELECT EXISTS (
+        SELECT FROM information_schema.tables
+        WHERE table_schema = 'public'
+        AND table_name = 'User'
+      );
+    `);
+
+    if (!res.rows[0].exists) {
+      throw new Error('User table not found');
+    }
+
+    logger.info('User table exists', { component: 'database' });
+  } finally {
+    client.release();
+  }
+}
+
+async function createUser(data, parentContext) {
+  return await context.with(parentContext, async () => {
+    const span = tracer.startSpan('db.createUser', {
+      attributes: {
+        'db.system': 'postgresql',
+        'db.operation': 'INSERT',
+        'db.sql.table': 'User',
+        'user.email': data.email,
+      },
+    });
+
+    try {
+      const res = await pool.query(
+        'INSERT INTO "User" (name, email) VALUES ($1, $2) RETURNING id',
+        [data.name, data.email]
+      );
+      
+      const userId = res.rows[0].id;
+      span.setAttribute('user.id', userId);
+      span.setStatus({ code: SpanStatusCode.OK });
+      
+      return userId;
+    } catch (error) {
+      span.setStatus({ code: SpanStatusCode.ERROR, message: error.message });
+      span.recordException(error);
+      throw error;
+    } finally {
+      span.end();
+    }
+  });
+}
+
+/* --------------------------------------------------
+ * RabbitMQ
+ * -------------------------------------------------- */
+
+async function connectRabbit() {
+  const url = `amqp://${config.rabbitmq.user}:${config.rabbitmq.password}@${config.rabbitmq.host}:${RABBIT_PORT}`;
+
+  logger.info('Connecting to RabbitMQ', { 
+    component: 'rabbitmq', 
+    host: config.rabbitmq.host 
+  });
+  
+  connection = await amqp.connect(url);
+
+  connection.on('error', (err) => {
+    if (!shuttingDown) {
+      logger.error('RabbitMQ connection error', { 
+        component: 'rabbitmq', 
+        error: err.message 
+      });
+    }
+  });
+
+  connection.on('close', () => {
+    if (!shuttingDown) {
+      logger.warn('RabbitMQ connection closed, reconnecting...', { 
+        component: 'rabbitmq' 
+      });
+      reconnect();
+    }
+  });
+
+  channel = await connection.createChannel();
+
+  channel.on('error', (err) => {
+    if (!shuttingDown) {
+      logger.error('RabbitMQ channel error', { 
+        component: 'rabbitmq', 
+        error: err.message 
+      });
+    }
+  });
+
+  channel.on('close', () => {
+    if (!shuttingDown) {
+      logger.warn('RabbitMQ channel closed', { component: 'rabbitmq' });
+    }
+  });
+
+  await channel.assertQueue(config.rabbitmq.queue, {
+    durable: true,
+    arguments: {
+      'x-queue-type': 'quorum',
+    },
+  });
+
+  await channel.prefetch(1);
+
+  logger.info('Connected to RabbitMQ', { 
+    component: 'rabbitmq', 
+    queue: config.rabbitmq.queue 
+  });
+
+  await channel.consume(
+    config.rabbitmq.queue,
+    onMessage,
+    { noAck: false }
+  );
+}
+
+async function onMessage(msg) {
+  if (!msg) return;
+
+  // Extract trace context from message headers
+  const headers = msg.properties.headers || {};
+  const extractedContext = propagation.extract(context.active(), headers);
+  
+  // Start a new span as child of the extracted context
+  const span = tracer.startSpan('process.customer', {
+    attributes: {
+      'messaging.system': 'rabbitmq',
+      'messaging.destination': config.rabbitmq.queue,
+      'messaging.operation': 'process',
+    },
+  }, extractedContext);
+
+  const content = msg.content.toString();
+  
+  await context.with(trace.setSpan(extractedContext, span), async () => {
+    logger.info('Message received', { 
+      component: 'consumer',
+      queue: config.rabbitmq.queue,
+      contentLength: content.length,
+    });
+
+    try {
+      const data = JSON.parse(content);
+      span.setAttribute('customer.email', data.email);
+      span.setAttribute('customer.name', data.name);
+
+      if (!data.name || !data.email) {
+        logger.error('Invalid message payload', { 
+          component: 'consumer',
+          reason: 'missing required fields',
+        });
+        span.setStatus({ code: SpanStatusCode.ERROR, message: 'Invalid payload' });
+        channel.nack(msg, false, false);
+        return;
+      }
+
+      const ctx = trace.setSpan(context.active(), span);
+      const id = await createUser(data, ctx);
+      
+      logger.info('User created successfully', { 
+        component: 'consumer',
+        userId: id,
+        email: data.email,
+      });
+      
+      span.setAttribute('user.id', id);
+      span.setStatus({ code: SpanStatusCode.OK });
+      channel.ack(msg);
+
+    } catch (err) {
+      if (err.message && err.message.includes('User_email_key')) {
+        logger.warn('Duplicate email, skipping', { 
+          component: 'consumer',
+          reason: 'duplicate',
+        });
+        span.setStatus({ code: SpanStatusCode.OK, message: 'Duplicate - skipped' });
+        channel.ack(msg);
+      } else {
+        logger.error('Processing error', { 
+          component: 'consumer',
+          error: err.message,
+        });
+        span.setStatus({ code: SpanStatusCode.ERROR, message: err.message });
+        span.recordException(err);
+        channel.nack(msg, false, true);
+      }
+    } finally {
+      span.end();
+    }
+  });
+}
+
+/* --------------------------------------------------
+ * Reconnect & Shutdown
+ * -------------------------------------------------- */
+
+function reconnect() {
+  if (shuttingDown) return;
+
+  setTimeout(async () => {
+    try {
+      await connectRabbit();
+    } catch (err) {
+      logger.error('Reconnect failed', { 
+        component: 'rabbitmq', 
+        error: err.message 
+      });
+      reconnect();
+    }
+  }, RECONNECT_DELAY_MS);
+}
+
+async function shutdown() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+
+  logger.info('Shutting down worker...', { component: 'lifecycle' });
+
+  try {
+    if (channel) await channel.close();
+    if (connection) await connection.close();
+  } catch (_) {}
+
+  await pool.end();
+  
+  logger.info('Worker shutdown complete', { component: 'lifecycle' });
+  process.exit(0);
+}
+
+process.on('SIGTERM', shutdown);
+process.on('SIGINT', shutdown);
+
+/* --------------------------------------------------
+ * Bootstrap
+ * -------------------------------------------------- */
+
+(async () => {
+  try {
+    logger.info('Worker starting', { 
+      component: 'lifecycle',
+      serviceName: process.env.OTEL_SERVICE_NAME,
+      nodeEnv: process.env.NODE_ENV,
+    });
+    
+    await initDatabase();
+    await connectRabbit();
+    
+    logger.info('Worker ready', { component: 'lifecycle' });
+  } catch (err) {
+    logger.error('Startup failed', { 
+      component: 'lifecycle', 
+      error: err.message 
+    });
+    process.exit(1);
+  }
+})();
