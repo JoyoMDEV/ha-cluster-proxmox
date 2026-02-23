@@ -1,8 +1,8 @@
 # Proxmox HA Cluster – Infrastructure as Code
 
-> **Hochschulprojekt** – entstanden im Modul *Hochverfügbarkeit von verteilten Systemen* im Studiengang Informatik Bachelor (IB) an der **Technischen Hochschule Mannheim**, WS 2025/26.
+> **University Project** – created as part of the module *High Availability of Distributed Systems* in the Computer Science Bachelor's programme (IB) at **Technische Hochschule Mannheim**, WS 2025/26.
 >
-> Aufgabenstellung: Drei physische Rechner, eine hochverfügbare Architektur – von der Hypervisor-Ebene bis zur Applikationsschicht. Dieses Repository ist eine bereinigte Version des ursprünglichen Projekts und wurde für die Veröffentlichung als Portfolio-Projekt aufbereitet.
+> Assignment: Three physical servers, one highly available architecture – from the hypervisor layer up to the application stack. This repository is a sanitised version of the original project, prepared for public release as a portfolio project.
 >
 > **Contributors:** [@JoyoMDEV](https://github.com/JoyoMDEV) · [@Wiro28](https://github.com/Wiro28) · [@Ri-N](https://github.com/Ri-N)
 
